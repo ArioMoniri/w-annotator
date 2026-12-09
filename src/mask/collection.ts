@@ -129,13 +129,15 @@ export interface FileRow {
   dirty: boolean;
   /** Outline colour of a comparison mask; null for the image and the active mask. */
   color: string | null;
+  /** The sequence type the annotator wrote for the image; null when none, and always for a mask. */
+  sequence: string | null;
   path?: string;
 }
 
 export const IMAGE_ROW = 'image';
 
 interface ListState {
-  image: { name: string; dims: readonly number[]; path?: string } | null;
+  image: { name: string; dims: readonly number[]; path?: string; sequence?: string } | null;
   masks: readonly MaskRow[];
   activeMask: string | null;
   /** Live state of the active mask, which changes with every edit. */
@@ -154,11 +156,12 @@ export function fileRows(s: ListState): FileRow[] {
       id: IMAGE_ROW,
       kind: 'image',
       label: shortName(s.image.name),
-      detail: `${s.image.name}\n${size}`,
+      detail: s.image.sequence ? `${s.image.name}\nSequence: ${s.image.sequence}\n${size}` : `${s.image.name}\n${size}`,
       active: false,
       visible: !s.imageDimmed,
       dirty: false,
       color: null,
+      sequence: s.image.sequence || null,
       path: s.image.path,
     },
   ];
@@ -176,6 +179,7 @@ export function fileRows(s: ListState): FileRow[] {
       visible: active ? !s.maskHidden : m.visible,
       dirty: active ? s.dirty : m.dirty,
       color: active ? null : compareColor(compared++),
+      sequence: null,
       path: m.path,
     });
   }

@@ -146,6 +146,19 @@ describe('fileRows', () => {
     ]);
   });
 
+  it('shows no sequence type until one is written', () => {
+    expect(fileRows(base)[0].sequence).toBeNull();
+    expect(fileRows(base)[1].sequence).toBeNull();
+  });
+
+  it('shows the sequence type the annotator wrote on the image row, and in its tooltip', () => {
+    const rows = fileRows({ ...base, image: { ...base.image, sequence: 'T2 FLAIR' } });
+    expect(rows[0]).toMatchObject({ label: 'ct', sequence: 'T2 FLAIR' });
+    expect(rows[0].detail).toBe('ct.mha\nSequence: T2 FLAIR\n512 × 512 × 300');
+    // Masks have no sequence of their own.
+    expect(rows.slice(1).map((r) => r.sequence)).toEqual([null, null, null]);
+  });
+
   it('shows the image as not fully visible while it is dimmed', () => {
     expect(fileRows(base)[0].visible).toBe(true);
     expect(fileRows({ ...base, imageDimmed: true })[0].visible).toBe(false);

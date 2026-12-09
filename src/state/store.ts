@@ -113,6 +113,8 @@ interface State {
     path?: string;
     /** Its values are segment labels: most likely a mask opened as the image, which can be used as a mask on its scan. */
     labels?: boolean;
+    /** The sequence type the annotator wrote (T2, FLAIR…). The app cannot tell it from the file. */
+    sequence?: string;
   } | null;
   /** The preset list the user asked for, when the guess from the values was wrong. Null follows `image.ct`. */
   windowSet: WindowSet | null;

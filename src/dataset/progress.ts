@@ -4,6 +4,7 @@
  * whoever receives the folder sees what was looked at.
  */
 
+import { cleanSequence } from '../files/sequence';
 import type { Dataset, StartFrom } from './layout';
 
 export const PROGRESS_FILE = 'w-annotator-progress.json';
@@ -18,6 +19,8 @@ export interface CaseProgress {
   changed?: boolean;
   /** Done only: what the case started from. */
   start?: StartFrom | 'empty';
+  /** The sequence type the annotator wrote for the case's image (T2, FLAIR…), if any. */
+  sequence?: string;
 }
 
 export interface Progress {
@@ -53,6 +56,8 @@ export function parseProgress(text: string): Progress {
     const entry: CaseProgress = { status: e.status as CaseStatus, at: e.at };
     if (typeof e.changed === 'boolean') entry.changed = e.changed;
     if (typeof e.start === 'string' && STARTS.has(e.start)) entry.start = e.start as CaseProgress['start'];
+    const sequence = typeof e.sequence === 'string' ? cleanSequence(e.sequence) : '';
+    if (sequence) entry.sequence = sequence;
     out.cases[id] = entry;
   }
   return out;

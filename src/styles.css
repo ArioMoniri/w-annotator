@@ -3269,6 +3269,34 @@ button.avatar {
   color: var(--accent);
 }
 
+/* The sequence type the annotator wrote for the image (T2, FLAIR…). */
+.filerow .seq {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  font: 11px var(--font-mono);
+  line-height: 16px;
+  color: var(--text-2);
+}
+
+.filerow input.rename {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  background: var(--bg-raised);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-xs);
+  padding: 0 4px;
+  font-size: 12px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 .filerow .act {
   display: none;
 }

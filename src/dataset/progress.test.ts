@@ -26,6 +26,29 @@ describe('progress file', () => {
     expect(parseProgress(text)).toEqual(p);
   });
 
+  it('keeps the sequence type written for a case', () => {
+    const p = mark(emptyProgress('t1'), 'a_0001', { status: 'done', changed: false, start: 'own', at: AT, sequence: 'T2' });
+    const text = serialiseProgress(p);
+    expect(text).toContain('"sequence": "T2"');
+    expect(parseProgress(text)).toEqual(p);
+  });
+
+  it('reads a sequence type cleaned, and leaves out one that is empty or not text', () => {
+    const text = JSON.stringify({
+      version: 1,
+      dataset: 't1',
+      cases: {
+        a_0001: { status: 'done', at: AT, sequence: '  T1   post ' },
+        a_0002: { status: 'skipped', at: AT, sequence: '   ' },
+        b_0001: { status: 'skipped', at: AT, sequence: 7 },
+      },
+    });
+    const p = parseProgress(text);
+    expect(p.cases.a_0001.sequence).toBe('T1 post');
+    expect('sequence' in p.cases.a_0002).toBe(false);
+    expect('sequence' in p.cases.b_0001).toBe(false);
+  });
+
   it('marking does not change the progress it was given', () => {
     const p = emptyProgress('t1');
     const q = mark(p, 'a_0001', { status: 'done', at: AT });

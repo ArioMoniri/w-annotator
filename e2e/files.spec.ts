@@ -93,6 +93,53 @@ test('the Files section lists the image and its mask', async ({ page }) => {
   await expect(rows(page)).toHaveCount(2);
 });
 
+test('the image row takes the sequence type the annotator writes', async ({ page }) => {
+  await openPhantom(page);
+  const image = rows(page).nth(0);
+  const sequence = image.getByTestId('sequence');
+  await expect(sequence).toHaveCount(0);
+
+  // Written from the row's menu; common types are offered, any text is kept.
+  await image.hover();
+  await image.getByRole('button', { name: 'More for phantom_ct' }).click();
+  await page.getByRole('menuitem', { name: 'Sequence type…' }).click();
+  const field = page.getByRole('combobox', { name: 'Sequence type' });
+  await expect(field).toBeFocused();
+  await expect(page.locator('#sequence-types option[value="FLAIR"]')).toHaveCount(1);
+  await field.fill('  T2   FLAIR ');
+  await field.press('Enter');
+  await expect(sequence).toHaveText('T2 FLAIR');
+  await expect(image.locator('.name')).toHaveText('phantom_ct');
+  await expect(image.locator('.name')).toHaveAttribute('title', 'phantom_ct.nii\nSequence: T2 FLAIR\n48 × 48 × 48');
+  expect(await page.evaluate(() => window.__w.store.getState().image?.sequence)).toBe('T2 FLAIR');
+
+  // Typing in the field does not reach the tools' shortcuts.
+  const tool = await page.evaluate(() => window.__w.store.getState().tool);
+  await sequence.dblclick();
+  await field.press('b');
+  await expect(field).toHaveValue('b');
+  expect(await page.evaluate(() => window.__w.store.getState().tool)).toBe(tool);
+  // Escape leaves it as it was.
+  await field.press('Escape');
+  await expect(sequence).toHaveText('T2 FLAIR');
+
+  // Empty text clears it.
+  await sequence.dblclick();
+  await field.fill('');
+  await field.press('Enter');
+  await expect(sequence).toHaveCount(0);
+
+  // A new image starts without one.
+  await image.hover();
+  await image.getByRole('button', { name: 'More for phantom_ct' }).click();
+  await page.getByRole('menuitem', { name: 'Sequence type…' }).click();
+  await field.fill('T1');
+  await field.blur();
+  await expect(sequence).toHaveText('T1');
+  await openPhantom(page);
+  await expect(rows(page).nth(0).getByTestId('sequence')).toHaveCount(0);
+});
+
 test('an image without a mask lists a new, empty mask to paint on', async ({ page }) => {
   await openPhantom(page, false);
   await expect(rows(page)).toHaveCount(2);
