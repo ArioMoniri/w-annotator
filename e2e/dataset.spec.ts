@@ -227,7 +227,7 @@ async function fakeOutputFolder(page: Page, name = 'labels_corrected', files: Re
 
 const written = (page: Page) => page.evaluate(() => Object.keys((window as unknown as { __out: { files: Record<string, Uint8Array> } }).__out.files).sort());
 const progress = (page: Page) =>
-  page.evaluate(() => JSON.parse(new TextDecoder().decode((window as unknown as { __out: { files: Record<string, Uint8Array> } }).__out.files['w-annotator-progress.json'])) as { cases: Record<string, { status: string; changed?: boolean; start?: string }> });
+  page.evaluate(() => JSON.parse(new TextDecoder().decode((window as unknown as { __out: { files: Record<string, Uint8Array> } }).__out.files['w-annotator-progress.json'])) as { cases: Record<string, { status: string; changed?: boolean; start?: string; sequence?: string }> });
 
 test('opening a dataset asks where the masks go, and Esc only looks', async ({ page }) => {
   await fakeOutputFolder(page);
@@ -303,6 +303,43 @@ test('Done and next saves the case into the chosen folder, marks it and opens th
   await page.keyboard.press('Control+Enter');
   await expect(caseRow(page, 'p2_0001, no label')).toHaveAttribute('aria-selected', 'true');
   expect((await progress(page)).cases.p1_0002).toMatchObject({ status: 'done', changed: true, start: 'own' });
+});
+
+test('the sequence type written for a case is kept in the progress file and shown again', async ({ page }) => {
+  await fakeOutputFolder(page);
+  await openFolder(page, { then: 'choose' });
+  const writeSequence = async (text: string) => {
+    await rows(page).nth(0).hover();
+    await rows(page).nth(0).getByRole('button', { name: /^More for / }).click();
+    await page.getByRole('menuitem', { name: 'Sequence type…' }).click();
+    await page.getByRole('combobox', { name: 'Sequence type' }).fill(text);
+    await page.getByRole('combobox', { name: 'Sequence type' }).press('Enter');
+  };
+  const sequence = () => rows(page).nth(0).getByTestId('sequence');
+
+  await writeSequence('T2');
+  await dataset(page).getByRole('button', { name: 'Done and next' }).click();
+  await expect(caseRow(page, 'p1_0002')).toHaveAttribute('aria-selected', 'true');
+  expect((await progress(page)).cases.p1_0001).toMatchObject({ status: 'done', sequence: 'T2' });
+  // Each case has its own.
+  await expect(sequence()).toHaveCount(0);
+
+  // Written but not yet marked: kept while the dataset is open, and written when the case is skipped.
+  await writeSequence('FLAIR');
+  await caseRow(page, 'p1_0001, done').click();
+  await expect(sequence()).toHaveText('T2');
+  await caseRow(page, 'p1_0002').click();
+  await expect(sequence()).toHaveText('FLAIR');
+  await dataset(page).getByRole('button', { name: 'Skip', exact: true }).click();
+  await expect(caseRow(page, 'p2_0001, no label')).toHaveAttribute('aria-selected', 'true');
+  expect((await progress(page)).cases.p1_0002).toMatchObject({ status: 'skipped', sequence: 'FLAIR' });
+
+  // Changing it on a case already marked writes the progress file at once.
+  await caseRow(page, 'p1_0001, done').click();
+  await expect(sequence()).toHaveText('T2');
+  await writeSequence('T1 post-contrast');
+  await expect.poll(async () => (await progress(page)).cases.p1_0001.sequence).toBe('T1 post-contrast');
+  expect((await progress(page)).cases.p1_0001.status).toBe('done');
 });
 
 test('Skip marks a case without saving a mask, asking first about unsaved edits', async ({ page }) => {

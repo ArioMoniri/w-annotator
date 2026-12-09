@@ -24,6 +24,7 @@ import { History } from './mask/history';
 import { brushRadius, cleanBrushSize, minBrushSize } from './mask/brush';
 import { MaskSet, TOO_MANY_MASKS, compareColor, shortName } from './mask/collection';
 import { assignRoles, labelLook, openChoice } from './files/roles';
+import { cleanSequence } from './files/sequence';
 import { sliceAxisFor } from './mask/interpolate';
 import {
   combine,
@@ -363,6 +364,8 @@ export async function imageToMask(files: InputFile[]): Promise<void> {
 
 /** The files of the open dataset folder, by path. Read one case at a time. */
 let datasetFiles = new Map<string, FolderFile>();
+/** The sequence type written for each case of the open dataset, kept while it is open; marked cases also keep it in the progress file. */
+let caseSequences = new Map<string, string>();
 /** Where finished masks of the dataset go, once picked. */
 let outputFolder: OutputFolder | null = null;
 /** The mask of the case on screen as it was opened, to tell whether it was changed, and where it came from. */
@@ -414,6 +417,7 @@ export async function openDataset(files: FolderFile[], resume?: ResumeAt): Promi
   }
   afterSaving(() => {
     datasetFiles = new Map(files.map((f) => [f.path, f]));
+    caseSequences = new Map();
     outputFolder = null;
     outputPath = null;
     datasetRoot = files.every((f) => f.onDisk) ? commonFolder(files.map((f) => f.path)) : null;
@@ -512,6 +516,7 @@ export async function openCase(id: string, asked = false): Promise<void> {
     const vol = { ...(await readVolumeAsync([file])), name: imageName };
     for (const warning of vol.warnings ?? []) toast('warning', warning);
     await loadImage(vol, file.path);
+    showSequence(caseSequences.get(c.id) ?? get().dataset?.progress[c.id]?.sequence ?? '');
     const maskName = caseMaskName(c);
     // A case already done opens with the mask saved for it, to look over again.
     const saved = ds.progress[c.id]?.status === 'done' && outputFolder ? await outputFolder.read(maskName) : null;
@@ -600,6 +605,43 @@ async function writeProgress(cases: Record<string, CaseProgress>): Promise<void>
   await outputFolder!.write(PROGRESS_FILE, new TextEncoder().encode(text));
 }
 
+/** Shows `sequence` as the sequence type of the open image; empty shows none. */
+function showSequence(sequence: string): void {
+  const img = get().image;
+  if (!img) return;
+  const { sequence: _old, ...rest } = img;
+  set({ image: sequence ? { ...rest, sequence } : rest });
+}
+
+/** The open image's sequence type, as a progress entry keeps it. */
+function sequenceEntry(): Pick<CaseProgress, 'sequence'> {
+  const sequence = get().image?.sequence;
+  return sequence ? { sequence } : {};
+}
+
+/**
+ * Writes the sequence type of the open image (T2, FLAIR…), as the annotator
+ * says it is. Empty text clears it. In a dataset it belongs to the case on
+ * screen; a case already marked done or skipped has it written to the progress
+ * file at once. The image itself is not changed.
+ */
+export function setSequence(text: string): void {
+  if (!get().image) return;
+  const sequence = cleanSequence(text);
+  showSequence(sequence);
+  const ds = get().dataset;
+  if (!ds?.current) return;
+  const id = ds.current;
+  if (sequence) caseSequences.set(id, sequence);
+  else caseSequences.delete(id);
+  const entry = ds.progress[id];
+  if (!entry || (entry.sequence ?? '') === sequence) return;
+  const { sequence: _old, ...rest } = entry;
+  const cases = { ...ds.progress, [id]: sequence ? { ...rest, sequence } : rest };
+  set({ dataset: { ...ds, progress: cases } });
+  if (outputFolder) writeProgress(cases).catch(() => toast('error', `Couldn't write to ${ds.output}. Check that the folder is writable.`));
+}
+
 /** Saves the case on screen into the output folder and marks it done. True when written. */
 async function saveCase(): Promise<boolean> {
   const ds = get().dataset;
@@ -619,7 +661,7 @@ async function saveCase(): Promise<boolean> {
     await outputFolder!.write(name, writeMask({ ...mask, name, labels, colors }, formatOf(name)));
     const data = mask.data as Uint8Array;
     const changed = !caseStart || caseStart.data.length !== data.length || caseStart.data.some((v, i) => v !== data[i]);
-    const entry: CaseProgress = { status: 'done', at: new Date().toISOString(), changed, start: caseStart?.from ?? 'empty' };
+    const entry: CaseProgress = { status: 'done', at: new Date().toISOString(), changed, start: caseStart?.from ?? 'empty', ...sequenceEntry() };
     const cases = { ...get().dataset!.progress, [c.id]: entry };
     await writeProgress(cases);
     set({ dataset: { ...get().dataset!, progress: cases }, dirty: false, maskName: name });
@@ -662,7 +704,7 @@ export async function skipCase(asked = false): Promise<void> {
     });
     return;
   }
-  const cases: Record<string, CaseProgress> = { ...get().dataset!.progress, [ds.current]: { status: 'skipped', at: new Date().toISOString() } };
+  const cases: Record<string, CaseProgress> = { ...get().dataset!.progress, [ds.current]: { status: 'skipped', at: new Date().toISOString(), ...sequenceEntry() } };
   try {
     await writeProgress(cases);
   } catch {
@@ -764,6 +806,7 @@ function unchangedSinceOpened(): boolean {
 
 export function closeDataset(): void {
   datasetFiles = new Map();
+  caseSequences = new Map();
   outputFolder = null;
   outputPath = null;
   datasetRoot = null;

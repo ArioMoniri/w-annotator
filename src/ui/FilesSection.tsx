@@ -1,8 +1,9 @@
 import { ChevronDown, ChevronRight, Ellipsis, Eye, EyeOff, Image as ImageIcon, Layers, Sun, SunDim } from 'lucide-react';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { IMAGE_ROW, fileRows, type FileRow } from '../mask/collection';
 import { REVEAL_LABEL, isTauri, revealFile } from '../platform';
-import { closeImage, closeMask, saveMaskById, setActiveMask, setImageDimmed, setMaskVisible } from '../session';
+import { MAX_SEQUENCE, SEQUENCE_TYPES } from '../files/sequence';
+import { closeImage, closeMask, saveMaskById, setActiveMask, setImageDimmed, setMaskVisible, setSequence } from '../session';
 import { set, toast, useStore } from '../state/store';
 import { useDismiss } from './common';
 import { pickScanForMask } from './files';
@@ -13,6 +14,7 @@ async function reveal(path: string): Promise<void> {
 
 function Row({ row }: { row: FileRow }) {
   const [menu, setMenu] = useState(false);
+  const [naming, setNaming] = useState(false);
   const [anchor, setAnchor] = useState<React.CSSProperties>({});
   const close = useCallback(() => setMenu(false), []);
   const ref = useDismiss<HTMLDivElement>(menu, close);
@@ -43,15 +45,32 @@ function Row({ row }: { row: FileRow }) {
       <span className="kind" style={row.color ? { color: row.color } : undefined} aria-hidden>
         {image ? <ImageIcon size={14} /> : <Layers size={14} />}
       </span>
-      <span className="name" title={row.detail}>
-        {row.label}
-        {row.dirty && (
-          <span className="unsaved" role="img" aria-label="Unsaved changes">
-            {' '}
-            •
+      {naming ? (
+        <SequenceInput
+          value={row.sequence ?? ''}
+          done={(text) => {
+            setNaming(false);
+            if (text !== null) setSequence(text);
+          }}
+        />
+      ) : (
+        <>
+          <span className="name" title={row.detail}>
+            {row.label}
+            {row.dirty && (
+              <span className="unsaved" role="img" aria-label="Unsaved changes">
+                {' '}
+                •
+              </span>
+            )}
           </span>
-        )}
-      </span>
+          {row.sequence && (
+            <span className="seq" data-testid="sequence" title={`Sequence: ${row.sequence}`} onDoubleClick={() => setNaming(true)}>
+              {row.sequence}
+            </span>
+          )}
+        </>
+      )}
       <button
         className="iconbtn sm act"
         data-on={!row.visible}
@@ -88,6 +107,11 @@ function Row({ row }: { row: FileRow }) {
               </button>
             </>
           )}
+          {image && (
+            <button className="item" role="menuitem" onClick={pick(() => setNaming(true))}>
+              Sequence type…
+            </button>
+          )}
           {labels && (
             <button className="item" role="menuitem" onClick={pick(pickScanForMask)}>
               Use as mask on a scan…
@@ -98,13 +122,52 @@ function Row({ row }: { row: FileRow }) {
               {REVEAL_LABEL}
             </button>
           )}
-          {(!image || canReveal || labels) && <hr />}
+          <hr />
           <button className="item" role="menuitem" onClick={pick(() => (image ? closeImage() : closeMask(row.id)))}>
             {image ? 'Close image' : 'Close'}
           </button>
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * Where the annotator writes the image's sequence type. Common types are
+ * offered as they type; any text is kept. Enter or leaving the field keeps it,
+ * Escape leaves it as it was, and empty text clears it.
+ */
+function SequenceInput({ value, done }: { value: string; done: (text: string | null) => void }) {
+  const finished = useRef(false);
+  const finish = (text: string | null) => {
+    if (finished.current) return;
+    finished.current = true;
+    done(text);
+  };
+  return (
+    <>
+      <input
+        className="rename"
+        aria-label="Sequence type"
+        placeholder="T1, T2, FLAIR…"
+        list="sequence-types"
+        maxLength={MAX_SEQUENCE}
+        defaultValue={value}
+        autoFocus
+        onFocus={(e) => e.target.select()}
+        onBlur={(e) => finish(e.target.value)}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter') finish((e.target as HTMLInputElement).value);
+          if (e.key === 'Escape') finish(null);
+        }}
+      />
+      <datalist id="sequence-types">
+        {SEQUENCE_TYPES.map((t) => (
+          <option key={t} value={t} />
+        ))}
+      </datalist>
+    </>
   );
 }
 

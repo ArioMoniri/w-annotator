@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- The annotator can write the image's sequence type (T2, FLAIR…) from the image row's menu in Files, or by double-clicking it. The usual MR sequences are offered as you type, and any text is kept. In a dataset it is saved per case in the progress file when the case is marked done or skipped.
+
 ### Changed
 
 - With the brush or the threshold brush, right-drag erases, as Shift-drag does. With every other tool right-drag still sets the window.
