@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-09
+
 ### Added
 
 - The annotator can write the image's sequence type (T2, FLAIR…) from the image row's menu in Files, or by double-clicking it. The usual MR sequences are offered as you type, and any text is kept. In a dataset it is saved per case in the progress file when the case is marked done or skipped.
@@ -233,7 +235,8 @@ First release.
 - The threshold strip overflowed in narrow windows, and the segment menu was clipped by the list.
 - The close confirmation had no Save button.
 
-[Unreleased]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.2...v0.1.3
