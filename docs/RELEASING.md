@@ -73,7 +73,7 @@ The app asks for
 https://github.com/ArioMoniri/w-annotator/releases/latest/download/latest.json
 ```
 
-GitHub resolves `latest` to the newest release that is **published** and not marked as a pre-release. A draft is invisible to it, so nobody is offered an update until you press *Publish release*. `latest.json` holds the version, and for each platform a download link and a signature. The app updates when that version is higher than its own and the signature matches the public key built into it.
+GitHub resolves `latest` to the newest release that is **published** and not marked as a pre-release. A draft is invisible to it, so nobody is offered an update until you press *Publish release*. `latest.json` holds the version, and for each platform a download link and a signature. Before publishing, the workflow points each link at the release's own file (`releases/download/<tag>/<file>`); tauri-action writes `api.github.com` links while the release is a draft, and those allow only 60 requests an hour per network. The app updates when that version is higher than its own and the signature matches the public key built into it.
 
 ## Testing an update
 

@@ -15,5 +15,5 @@ export default defineConfig({
   server: { port: Number(process.env.W_PORT ?? 1420), strictPort: true },
   worker: { format: 'es' },
   build: { target: 'es2022', chunkSizeWarningLimit: 6000 },
-  test: { include: ['src/**/*.test.ts'], environment: 'node' },
+  test: { include: ['src/**/*.test.ts', '.github/scripts/**/*.test.mjs'], environment: 'node' },
 });

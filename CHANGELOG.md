@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- An installed copy could find a new version and then fail to download it, showing "Couldn't check for updates". The update's download links went through GitHub's API, which allows 60 requests an hour per network without a login. `latest.json` now links to the release's own files, from 0.1.6 on (its `latest.json` was corrected after publishing).
+
 ## [0.1.6] - 2026-12-09
 
 ### Added
