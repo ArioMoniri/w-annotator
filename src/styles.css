@@ -3270,18 +3270,41 @@ button.avatar {
 }
 
 /* The sequence type the annotator wrote for the image (T2, FLAIR…). */
+/* The image's sequence type: always there, quiet ("Type", dashed) until set. */
 .filerow .seq {
   flex: none;
   max-width: 45%;
+  height: 18px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   padding: 0 4px;
   border: 1px solid var(--border);
   border-radius: var(--radius-xs);
+  background: none;
   font: 11px var(--font-mono);
   line-height: 16px;
   color: var(--text-2);
+}
+
+.filerow .seq[data-set='false'] {
+  border-style: dashed;
+  color: var(--text-3);
+}
+
+.filerow .seq:hover,
+.filerow .seq[data-on='true'] {
+  border-color: var(--border-strong);
+  color: var(--text-1);
+}
+
+.filerow .seq:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.menu [role='menuitemradio'][aria-checked='true'] {
+  background: var(--bg-active);
 }
 
 .filerow input.rename {

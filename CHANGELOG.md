@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- The sequence type is now a small chip on the image row in Files, always there and quiet ("Type") until set. A click lists the usual types; "Other…" takes any text, and "Clear" takes it away. It is no longer in the row's … menu.
+
 ### Fixed
 
 - An installed copy could find a new version and then fail to download it, showing "Couldn't check for updates". The update's download links went through GitHub's API, which allows 60 requests an hour per network without a login. `latest.json` now links to the release's own files, from 0.1.6 on (its `latest.json` was corrected after publishing).

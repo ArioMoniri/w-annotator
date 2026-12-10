@@ -7,7 +7,7 @@
 /** The most a Files row can show next to the image name. */
 export const MAX_SEQUENCE = 32;
 
-/** Offered while typing; any other text is fine too. */
+/** Listed by the image row's sequence chip; Other… takes any other text. */
 export const SEQUENCE_TYPES: readonly string[] = [
   'T1',
   'T1 post-contrast',
