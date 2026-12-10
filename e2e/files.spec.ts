@@ -93,51 +93,89 @@ test('the Files section lists the image and its mask', async ({ page }) => {
   await expect(rows(page)).toHaveCount(2);
 });
 
-test('the image row takes the sequence type the annotator writes', async ({ page }) => {
+test('the image row takes the sequence type the annotator picks from a list or writes', async ({ page }) => {
   await openPhantom(page);
   const image = rows(page).nth(0);
-  const sequence = image.getByTestId('sequence');
-  await expect(sequence).toHaveCount(0);
+  const chip = image.getByTestId('sequence');
+  // Always on the row, quiet until a type is set.
+  await page.mouse.move(0, 0);
+  await expect(chip).toBeVisible();
+  await expect(chip).toHaveText('Type');
+  await expect(chip).toHaveAttribute('data-set', 'false');
+  await expect(chip).toHaveAccessibleName('Sequence type');
 
-  // Written from the row's menu; common types are offered, any text is kept.
-  await image.hover();
-  await image.getByRole('button', { name: 'More for phantom_ct' }).click();
-  await page.getByRole('menuitem', { name: 'Sequence type…' }).click();
-  const field = page.getByRole('combobox', { name: 'Sequence type' });
+  // A click lists the usual types, with Other… for any text.
+  await chip.click();
+  const menu = page.getByRole('menu', { name: 'Sequence type' });
+  await expect(menu.getByRole('menuitemradio')).toHaveText(['T1', 'T1 post-contrast', 'T2', 'FLAIR', 'PD', 'DWI', 'ADC', 'SWI', 'STIR', 'T2*', 'CT', 'PET']);
+  await expect(menu.getByRole('menuitem', { name: 'Other…' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Clear' })).toHaveCount(0);
+  await menu.getByRole('menuitemradio', { name: 'FLAIR', exact: true }).click();
+  await expect(menu).toHaveCount(0);
+  await expect(chip).toHaveText('FLAIR');
+  await expect(chip).toHaveAttribute('data-set', 'true');
+  await expect(chip).toHaveAccessibleName('Sequence type: FLAIR');
+  await expect(image.locator('.name')).toHaveText('phantom_ct');
+  await expect(image.locator('.name')).toHaveAttribute('title', 'phantom_ct.nii\nSequence: FLAIR\n48 × 48 × 48');
+  expect(await page.evaluate(() => window.__w.store.getState().image?.sequence)).toBe('FLAIR');
+
+  // The list marks the type in use; Escape closes it and changes nothing.
+  await chip.click();
+  await expect(menu.getByRole('menuitemradio', { name: 'FLAIR', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(menu.getByRole('menuitemradio', { name: 'T2', exact: true })).toHaveAttribute('aria-checked', 'false');
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(chip).toHaveText('FLAIR');
+
+  // Other… takes any text, starting from the type in use.
+  await chip.click();
+  await menu.getByRole('menuitem', { name: 'Other…' }).click();
+  const field = page.getByRole('textbox', { name: 'Sequence type' });
   await expect(field).toBeFocused();
-  await expect(page.locator('#sequence-types option[value="FLAIR"]')).toHaveCount(1);
+  await expect(field).toHaveValue('FLAIR');
   await field.fill('  T2   FLAIR ');
   await field.press('Enter');
-  await expect(sequence).toHaveText('T2 FLAIR');
-  await expect(image.locator('.name')).toHaveText('phantom_ct');
-  await expect(image.locator('.name')).toHaveAttribute('title', 'phantom_ct.nii\nSequence: T2 FLAIR\n48 × 48 × 48');
+  await expect(chip).toHaveText('T2 FLAIR');
   expect(await page.evaluate(() => window.__w.store.getState().image?.sequence)).toBe('T2 FLAIR');
 
-  // Typing in the field does not reach the tools' shortcuts.
+  // Typing in the field does not reach the tools' shortcuts, and Escape leaves it as it was.
   const tool = await page.evaluate(() => window.__w.store.getState().tool);
-  await sequence.dblclick();
+  await chip.click();
+  await menu.getByRole('menuitem', { name: 'Other…' }).click();
   await field.press('b');
   await expect(field).toHaveValue('b');
   expect(await page.evaluate(() => window.__w.store.getState().tool)).toBe(tool);
-  // Escape leaves it as it was.
   await field.press('Escape');
-  await expect(sequence).toHaveText('T2 FLAIR');
+  await expect(chip).toHaveText('T2 FLAIR');
 
-  // Empty text clears it.
-  await sequence.dblclick();
+  // Clear, or empty text, takes it away.
+  await chip.click();
+  await menu.getByRole('menuitem', { name: 'Clear' }).click();
+  await expect(chip).toHaveText('Type');
+  expect(await page.evaluate(() => window.__w.store.getState().image?.sequence)).toBeUndefined();
+  await chip.click();
+  await menu.getByRole('menuitem', { name: 'Other…' }).click();
+  await field.fill('PD');
+  await field.blur();
+  await expect(chip).toHaveText('PD');
+  await chip.click();
+  await menu.getByRole('menuitem', { name: 'Other…' }).click();
   await field.fill('');
   await field.press('Enter');
-  await expect(sequence).toHaveCount(0);
+  await expect(chip).toHaveText('Type');
 
-  // A new image starts without one.
+  // The row's … menu no longer holds it.
   await image.hover();
   await image.getByRole('button', { name: 'More for phantom_ct' }).click();
-  await page.getByRole('menuitem', { name: 'Sequence type…' }).click();
-  await field.fill('T1');
-  await field.blur();
-  await expect(sequence).toHaveText('T1');
+  await expect(page.getByRole('menuitem', { name: /Sequence type/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // A new image starts without one.
+  await chip.click();
+  await menu.getByRole('menuitemradio', { name: 'T1', exact: true }).click();
+  await expect(chip).toHaveText('T1');
   await openPhantom(page);
-  await expect(rows(page).nth(0).getByTestId('sequence')).toHaveCount(0);
+  await expect(rows(page).nth(0).getByTestId('sequence')).toHaveText('Type');
 });
 
 test('an image without a mask lists a new, empty mask to paint on', async ({ page }) => {

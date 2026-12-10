@@ -64,13 +64,9 @@ function Row({ row }: { row: FileRow }) {
               </span>
             )}
           </span>
-          {row.sequence && (
-            <span className="seq" data-testid="sequence" title={`Sequence: ${row.sequence}`} onDoubleClick={() => setNaming(true)}>
-              {row.sequence}
-            </span>
-          )}
         </>
       )}
+      {image && !naming && <SequenceChip value={row.sequence} write={() => setNaming(true)} />}
       <button
         className="iconbtn sm act"
         data-on={!row.visible}
@@ -107,11 +103,6 @@ function Row({ row }: { row: FileRow }) {
               </button>
             </>
           )}
-          {image && (
-            <button className="item" role="menuitem" onClick={pick(() => setNaming(true))}>
-              Sequence type…
-            </button>
-          )}
           {labels && (
             <button className="item" role="menuitem" onClick={pick(pickScanForMask)}>
               Use as mask on a scan…
@@ -133,9 +124,66 @@ function Row({ row }: { row: FileRow }) {
 }
 
 /**
- * Where the annotator writes the image's sequence type. Common types are
- * offered as they type; any text is kept. Enter or leaving the field keeps it,
- * Escape leaves it as it was, and empty text clears it.
+ * The image's sequence type, always on its row: a quiet "Type" until one is
+ * set. A click lists the usual types; Other… opens a field for any text, and
+ * Clear takes it away.
+ */
+function SequenceChip({ value, write }: { value?: string | null; write: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [anchor, setAnchor] = useState<React.CSSProperties>({});
+  const close = useCallback(() => setOpen(false), []);
+  const chip = useRef<HTMLButtonElement>(null);
+  const ref = useDismiss<HTMLDivElement>(open, close, () => chip.current);
+  const choose = (fn: () => void) => () => {
+    setOpen(false);
+    fn();
+  };
+  return (
+    <>
+      <button
+        ref={chip}
+        className="seq"
+        data-testid="sequence"
+        data-set={!!value}
+        data-on={open}
+        aria-label={value ? `Sequence type: ${value}` : 'Sequence type'}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={value ? `Sequence: ${value}` : 'Set the sequence type'}
+        onClick={(e) => {
+          const r = (e.currentTarget.closest('.filerow') as HTMLElement).getBoundingClientRect();
+          // Below the row, scrolling when the window is short.
+          setAnchor({ position: 'fixed', top: r.bottom - 2, right: window.innerWidth - r.right + 4, maxHeight: Math.max(160, window.innerHeight - r.bottom - 8), overflowY: 'auto' });
+          setOpen(!open);
+        }}
+      >
+        {value ?? 'Type'}
+      </button>
+      {open && (
+        <div className="menu" role="menu" aria-label="Sequence type" ref={ref} style={anchor}>
+          {SEQUENCE_TYPES.map((t) => (
+            <button key={t} className="item" role="menuitemradio" aria-checked={t === value} onClick={choose(() => setSequence(t))}>
+              {t}
+            </button>
+          ))}
+          <hr />
+          <button className="item" role="menuitem" onClick={choose(write)}>
+            Other…
+          </button>
+          {value && (
+            <button className="item" role="menuitem" onClick={choose(() => setSequence(''))}>
+              Clear
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+/**
+ * Where the annotator writes a sequence type that is not in the list. Enter or
+ * leaving the field keeps it, Escape leaves it as it was, and empty text clears it.
  */
 function SequenceInput({ value, done }: { value: string; done: (text: string | null) => void }) {
   const finished = useRef(false);
@@ -145,29 +193,21 @@ function SequenceInput({ value, done }: { value: string; done: (text: string | n
     done(text);
   };
   return (
-    <>
-      <input
-        className="rename"
-        aria-label="Sequence type"
-        placeholder="T1, T2, FLAIR…"
-        list="sequence-types"
-        maxLength={MAX_SEQUENCE}
-        defaultValue={value}
-        autoFocus
-        onFocus={(e) => e.target.select()}
-        onBlur={(e) => finish(e.target.value)}
-        onKeyDown={(e) => {
-          e.stopPropagation();
-          if (e.key === 'Enter') finish((e.target as HTMLInputElement).value);
-          if (e.key === 'Escape') finish(null);
-        }}
-      />
-      <datalist id="sequence-types">
-        {SEQUENCE_TYPES.map((t) => (
-          <option key={t} value={t} />
-        ))}
-      </datalist>
-    </>
+    <input
+      className="rename"
+      aria-label="Sequence type"
+      placeholder="Any sequence"
+      maxLength={MAX_SEQUENCE}
+      defaultValue={value}
+      autoFocus
+      onFocus={(e) => e.target.select()}
+      onBlur={(e) => finish(e.target.value)}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') finish((e.target as HTMLInputElement).value);
+        if (e.key === 'Escape') finish(null);
+      }}
+    />
   );
 }
 

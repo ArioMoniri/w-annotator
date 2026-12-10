@@ -308,24 +308,28 @@ test('Done and next saves the case into the chosen folder, marks it and opens th
 test('the sequence type written for a case is kept in the progress file and shown again', async ({ page }) => {
   await fakeOutputFolder(page);
   await openFolder(page, { then: 'choose' });
-  const writeSequence = async (text: string) => {
-    await rows(page).nth(0).hover();
-    await rows(page).nth(0).getByRole('button', { name: /^More for / }).click();
-    await page.getByRole('menuitem', { name: 'Sequence type…' }).click();
-    await page.getByRole('combobox', { name: 'Sequence type' }).fill(text);
-    await page.getByRole('combobox', { name: 'Sequence type' }).press('Enter');
-  };
   const sequence = () => rows(page).nth(0).getByTestId('sequence');
+  const menu = page.getByRole('menu', { name: 'Sequence type' });
+  const pickSequence = async (type: string) => {
+    await sequence().click();
+    await menu.getByRole('menuitemradio', { name: type, exact: true }).click();
+  };
+  const writeSequence = async (text: string) => {
+    await sequence().click();
+    await menu.getByRole('menuitem', { name: 'Other…' }).click();
+    await page.getByRole('textbox', { name: 'Sequence type' }).fill(text);
+    await page.getByRole('textbox', { name: 'Sequence type' }).press('Enter');
+  };
 
-  await writeSequence('T2');
+  await pickSequence('T2');
   await dataset(page).getByRole('button', { name: 'Done and next' }).click();
   await expect(caseRow(page, 'p1_0002')).toHaveAttribute('aria-selected', 'true');
   expect((await progress(page)).cases.p1_0001).toMatchObject({ status: 'done', sequence: 'T2' });
   // Each case has its own.
-  await expect(sequence()).toHaveCount(0);
+  await expect(sequence()).toHaveText('Type');
 
   // Written but not yet marked: kept while the dataset is open, and written when the case is skipped.
-  await writeSequence('FLAIR');
+  await pickSequence('FLAIR');
   await caseRow(page, 'p1_0001, done').click();
   await expect(sequence()).toHaveText('T2');
   await caseRow(page, 'p1_0002').click();
@@ -337,8 +341,8 @@ test('the sequence type written for a case is kept in the progress file and show
   // Changing it on a case already marked writes the progress file at once.
   await caseRow(page, 'p1_0001, done').click();
   await expect(sequence()).toHaveText('T2');
-  await writeSequence('T1 post-contrast');
-  await expect.poll(async () => (await progress(page)).cases.p1_0001.sequence).toBe('T1 post-contrast');
+  await writeSequence('T1 post-gadolinium');
+  await expect.poll(async () => (await progress(page)).cases.p1_0001.sequence).toBe('T1 post-gadolinium');
   expect((await progress(page)).cases.p1_0001.status).toBe('done');
 });
 
