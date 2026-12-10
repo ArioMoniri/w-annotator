@@ -133,7 +133,7 @@ To ship a release:
 3. In `CHANGELOG.md`, move the "Unreleased" entries under a new heading for the version with today's date, and update the compare links at the bottom.
 4. Merge that to `main` through a pull request and wait for green CI.
 5. On GitHub, open *Actions → Release → Run workflow*, choose `main`, tick **Publish the release when every build and check passes**, and run it.
-6. The workflow builds macOS (universal, signed and notarised), Windows and Linux, checks the Mac signature and `latest.json`, adds the version-free file names the README buttons use, and publishes. If any check fails it stays a draft.
+6. The workflow builds macOS (universal, signed and notarised), Windows and Linux, checks the Mac signature and `latest.json`, adds the version-free file names the README buttons use, points the links in `latest.json` at the release's own files (not `api.github.com`, which allows 60 requests an hour per network), and publishes. If any check fails it stays a draft.
 7. Afterwards, confirm the release page lists the installers and that `latest.json` shows the new version.
 
 Rules for releases:
@@ -173,5 +173,6 @@ Signing and updating depend on repository secrets that only the owner manages: t
 | Undo, autosave or a room misses an edit | The edit did not go through the session's edit path |
 | The Release workflow stops at once | The three version numbers disagree, or the tag does not match the version |
 | An installed copy is not offered an update | The release is still a draft, is marked pre-release, or `latest.json` is missing a platform |
+| An installed copy finds an update but says it couldn't check | A link in `latest.json` points at `api.github.com` and the network used up its 60 requests an hour. Rewrite it with `.github/scripts/updater-links.mjs` and upload it with `gh release upload <tag> latest.json --clobber` |
 
 If none of that helps, open an issue with what you did, what you expected and what happened, using synthetic data only.
