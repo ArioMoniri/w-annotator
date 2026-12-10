@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-10
+
 ### Changed
 
 - The sequence type is now a small chip on the image row in Files, always there and quiet ("Type") until set. A click lists the usual types; "Other…" takes any text, and "Clear" takes it away. It is no longer in the row's … menu.
@@ -243,7 +245,8 @@ First release.
 - The threshold strip overflowed in narrow windows, and the segment menu was clipped by the list.
 - The close confirmation had no Save button.
 
-[Unreleased]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.3...v0.1.4
