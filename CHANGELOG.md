@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-14
+
 ### Added
 
 - A dataset can use fixed pancreas segment names: "Segment names" in the Dataset section, "From the files" (as before) or "Pancreas and lesions". With the second, every case lists 1 PDAC, 2 Pancreas, 3 Parenchyma and 4 Duct, each with its definition as the tooltip, and the add button (or N) offers the lesion types (5 PanNET to 11 Other lesion) from a menu. The choice is kept in the Save to folder. A label numbered some other way keeps its own names.
@@ -269,7 +271,8 @@ First release.
 - The threshold strip overflowed in narrow windows, and the segment menu was clipped by the list.
 - The close confirmation had no Save button.
 
-[Unreleased]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.4...v0.1.5
