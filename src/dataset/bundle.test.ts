@@ -1,4 +1,4 @@
-import { strFromU8, unzipSync } from 'fflate';
+import { gzipSync, strFromU8, unzipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { EMAIL_LIMIT, bundleMasks, bundleName, fitsEmail, packBundle, sizeText } from './bundle';
 import { readLayout, type Dataset } from './layout';
@@ -56,16 +56,26 @@ describe('packBundle', () => {
     expect(strFromU8(files['out/w-annotator-progress.json'])).toBe('{}\n');
   });
 
-  it('stores files that do not get smaller (already compressed) and compresses the rest', () => {
+  it('stores gzip files (already compressed) as they are and compresses the rest', () => {
+    const gz = gzipSync(random);
     const zip = packBundle('out', [
-      { name: 'b.nii.gz', bytes: random },
+      { name: 'b.nii.gz', bytes: gz },
       { name: 'a.nii', bytes: zeros },
     ]);
     // Stored: the bytes are in the zip as they are. Compressed: the zip is far smaller than the zeros.
-    const at = zip.findIndex((_, i) => random.every((v, j) => zip[i + j] === v));
+    const at = zip.findIndex((_, i) => gz.every((v, j) => zip[i + j] === v));
     expect(at).toBeGreaterThan(0);
-    expect(zip.length).toBeLessThan(random.length + zeros.length / 4);
-    expect(unzipSync(zip)['out/b.nii.gz']).toEqual(random);
+    expect(zip.length).toBeLessThan(gz.length + zeros.length / 4);
+    expect(unzipSync(zip)['out/b.nii.gz']).toEqual(gz);
+  });
+
+  it('never compresses a gzip file again, even one that would get smaller', () => {
+    // Gzip written without compression (level 0): deflating it again would shrink it, for no use.
+    const gz = gzipSync(zeros, { level: 0 });
+    const zip = packBundle('out', [{ name: 'a.nii.gz', bytes: gz }]);
+    // The local file header's compression method, at byte 8: 0 is stored.
+    expect(zip[8] | (zip[9] << 8)).toBe(0);
+    expect(unzipSync(zip)['out/a.nii.gz']).toEqual(gz);
   });
 });
 

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { statusText } from '../mask/recovery';
 import { useRecovery } from '../recovery';
-import { useStore } from '../state/store';
+import { effectiveCt, useStore } from '../state/store';
 import { useSettings } from '../state/settings';
 import { itemsToDrop } from './place';
 import { HostWindow, WindowReadout, ZoomReadout } from './ViewMenus';
@@ -14,7 +14,8 @@ export function StatusBar() {
   const room = useStore((s) => s.room);
   const segments = useStore((s) => s.segments);
   const dims = useStore((s) => s.image?.dims);
-  const ct = useStore((s) => !!s.image?.ct);
+  // HU follows the preset list the user chose, or else the guess from the values.
+  const ct = useStore(effectiveCt);
   const grey = useStore((s) => !!s.image?.grey);
   const maskHidden = useStore((s) => s.maskHidden);
   const windowSet = useStore((s) => s.windowSet);

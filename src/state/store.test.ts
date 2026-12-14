@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SEGMENT_COLORS, SEGMENT_COLOR_NAMES, TOAST_EXIT_MS, dismissToast, dropToastActions, get, holdToast, set, toast } from './store';
+import { SEGMENT_COLORS, SEGMENT_COLOR_NAMES, TOAST_EXIT_MS, dismissToast, dropToastActions, effectiveCt, get, holdToast, set, toast } from './store';
 
 describe('toasts', () => {
   beforeEach(() => {
@@ -131,5 +131,24 @@ describe('segment palette', () => {
     expect(SEGMENT_COLOR_NAMES).toHaveLength(SEGMENT_COLORS.length);
     expect(SEGMENT_COLOR_NAMES[0]).toBe('Orange');
     expect(SEGMENT_COLOR_NAMES[11]).toBe('Mauve');
+  });
+});
+
+describe('the modality CT rules follow', () => {
+  const image = (ct: boolean, grey = false) => ({ name: 'scan', dims: [2, 2, 2] as [number, number, number], range: [0, 1] as [number, number], ct, grey, auto: { lower: 0, upper: 1 }, mr: { soft: { lower: 0, upper: 1 }, fluid: { lower: 0, upper: 1 }, dark: { lower: 0, upper: 1 } } });
+
+  it('is the guess from the values when no list was chosen', () => {
+    expect(effectiveCt({ image: image(true), windowSet: null })).toBe(true);
+    expect(effectiveCt({ image: image(false), windowSet: null })).toBe(false);
+  });
+
+  it('is the preset list chosen over the guess', () => {
+    expect(effectiveCt({ image: image(true), windowSet: 'mr' })).toBe(false);
+    expect(effectiveCt({ image: image(false), windowSet: 'ct' })).toBe(true);
+  });
+
+  it('is never CT without an image, or for pictures seen through the host', () => {
+    expect(effectiveCt({ image: null, windowSet: 'ct' })).toBe(false);
+    expect(effectiveCt({ image: image(true, true), windowSet: 'ct' })).toBe(false);
   });
 });

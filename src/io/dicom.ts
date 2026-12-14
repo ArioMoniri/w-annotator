@@ -1,7 +1,6 @@
-import { inflateSync } from 'fflate';
 import { baseName } from './names';
 import type { DicomSourceInfo, InputFile, ScalarArray, VolumeData } from './types';
-import { HOST_LE, IoError, concatBytes, geometryFromSteps, latin1, swapBytes, voxelCount } from './util';
+import { HOST_LE, IoError, MAX_UNPACKED, TOO_LARGE, checkFrames, concatBytes, geometryFromSteps, inflateRaw, latin1, swapBytes, voxelCount } from './util';
 
 const DAMAGED = 'This DICOM file is incomplete or damaged.';
 const UNDEFINED_LENGTH = 0xffffffff;
@@ -253,7 +252,7 @@ function readMeta(b: Uint8Array): { pos: number; transferSyntax?: string; sopCla
 }
 
 /** Parses the data set of one file. Returns null for a file that is not DICOM. */
-export function openDicom(bytes: Uint8Array): OpenedDicom | null {
+export function openDicom(bytes: Uint8Array, maxUnpacked = MAX_UNPACKED): OpenedDicom | null {
   let b = bytes;
   if (!isDicom(b)) return null;
   const meta = readMeta(b);
@@ -268,9 +267,10 @@ export function openDicom(bytes: Uint8Array): OpenedDicom | null {
   else if (transferSyntax === '1.2.840.10008.1.2.1.99') {
     explicit = true;
     try {
-      b = inflateSync(b.subarray(pos));
-    } catch {
-      throw new IoError(DAMAGED);
+      // Grows as it really unpacks, up to the most a file may unpack to.
+      b = inflateRaw(b.subarray(pos), maxUnpacked);
+    } catch (e) {
+      throw e instanceof IoError && e.message === TOO_LARGE ? e : new IoError(DAMAGED);
     }
     pos = 0;
   } else if (transferSyntax === '1.2.840.10008.1.2.2') {
@@ -343,7 +343,8 @@ function encapsulatedFrames(b: Uint8Array, start: number, frames: number): Uint8
 
   if (table.length === frames) {
     // Each table entry is the offset of the item that starts a frame, counted from the first fragment's item.
-    const starts = table.map((o) => offsets.indexOf(o));
+    const fragmentAt = new Map(offsets.map((o, n) => [o, n]));
+    const starts = table.map((o) => fragmentAt.get(o) ?? -1);
     if (starts[0] === 0 && starts.every((s, f) => s >= 0 && (f === 0 || s > starts[f - 1]))) {
       return starts.map((s, f) => join(s, f + 1 < frames ? starts[f + 1] : fragments.length));
     }
@@ -382,6 +383,7 @@ function parseFile(file: InputFile): Image | 'no-image' | null {
     throw new IoError(`DICOM images with ${bits} bits per pixel are not supported.`);
   }
   const frames = Math.max(1, Math.floor(p.number(ds.get(0x00280008)) ?? 1));
+  checkFrames(frames, rows, cols);
   const frameBytes = rows * cols * (bits / 8);
   let encoded: Uint8Array[] | undefined;
   if (opened.compressed) {

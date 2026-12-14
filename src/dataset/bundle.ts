@@ -4,7 +4,8 @@
  * folder. The app only makes the file; sending it is up to the person.
  */
 
-import { deflateSync, zipSync, type Zippable } from 'fflate';
+import { zipSync, type Zippable } from 'fflate';
+import { isGzip } from '../io/util';
 import { maskName, type Dataset } from './layout';
 import type { CaseProgress } from './progress';
 
@@ -29,15 +30,12 @@ export function bundleMasks(ds: Dataset, progress: Record<string, CaseProgress>)
 }
 
 /**
- * Zips the files into `<folder>/`. A file that does not get smaller (most
- * masks are compressed already) is stored as it is.
+ * Zips the files into `<folder>/`. Gzip files (most masks) are compressed
+ * already, so they are stored as they are; the rest is compressed.
  */
 export function packBundle(folder: string, files: readonly BundleFile[]): Uint8Array {
   const entries: Zippable = {};
-  for (const f of files) {
-    const smaller = deflateSync(f.bytes, { level: 6 }).length < f.bytes.length * 0.95;
-    entries[`${folder}/${f.name}`] = [f.bytes, { level: smaller ? 6 : 0 }];
-  }
+  for (const f of files) entries[`${folder}/${f.name}`] = [f.bytes, { level: isGzip(f.bytes) ? 0 : 6 }];
   return zipSync(entries);
 }
 

@@ -3144,6 +3144,42 @@ button.avatar {
   padding-bottom: 2px;
 }
 
+/*
+ * On a short window the case list gives way first, down to 52 px, so Segments keeps its
+ * four rows (128 px) and the footer in sight from 720 px up. The rest of the Dataset
+ * section stays whole. Below 720 px the rows give way too, one pixel per pixel, so the
+ * sections never overlap down to the desktop window's least height of 600.
+ */
+.dataset[data-open='true'] {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dataset[data-open='true'] > .files-head {
+  flex: none;
+}
+
+.dataset[data-open='true'] > .filelist {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.dataset[data-open='true'] .filelist > * {
+  flex: none;
+}
+
+.dataset[data-open='true'] .caselist {
+  flex: 0 1 auto;
+  min-height: 52px;
+}
+
+.panel:has(> .dataset[data-open='true']) .seglist {
+  min-height: clamp(0px, 100vh - 592px, 128px);
+}
+
 .caselist .patient {
   padding: 6px 6px 2px;
   font: 11px var(--font-mono);
@@ -3692,6 +3728,16 @@ select.select.choice {
 .menu .presetrow .item {
   flex: 1;
   min-width: 0;
+}
+
+/*
+ * A tip that carries a dropped hint is two sentences: it wraps, so with a wide system font
+ * it never reaches past the strip and makes the strip think it does not fit.
+ */
+.strip .options .field.hinted[data-tip]::after {
+  white-space: normal;
+  width: max-content;
+  max-width: 280px;
 }
 
 /* A field that carries a dropped hint as its tip shows it for the keyboard too. */

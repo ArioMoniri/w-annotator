@@ -1,8 +1,8 @@
 import { Check, ChevronDown, ChevronRight, ChevronUp, Minus, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { StartFrom } from '../dataset/layout';
-import { emptyProgress, tally } from '../dataset/progress';
-import { chooseOutputFolder, closeDataset, finishCase, openCase, setStartFrom, skipCase, stepCase, zipOutput } from '../session';
+import { emptyProgress, tally, type LabelSet } from '../dataset/progress';
+import { chooseOutputFolder, closeDataset, finishCase, openCase, setSegmentNames, setStartFrom, skipCase, stepCase, zipOutput } from '../session';
 import { useStore } from '../state/store';
 import { useKeyHint } from './common';
 
@@ -13,25 +13,28 @@ const leaf = (path: string) => path.slice(Math.max(path.lastIndexOf('/'), path.l
  * the mask it starts from; the arrows step through them in order. With a
  * folder to save into, "Done and next" saves the case there and moves on,
  * and "Zip for email…" makes one file of what is saved.
+ *
+ * Memoised: it takes no props, so the segments panel around it, which renders on
+ * every opacity step, does not walk every case row again.
  */
-export function DatasetSection() {
+export const DatasetSection = memo(function DatasetSection() {
   const ds = useStore((s) => s.dataset);
   const busy = useStore((s) => !!s.busy);
   const [open, setOpen] = useState(true);
   const list = useRef<HTMLDivElement>(null);
   const key = useKeyHint();
   const current = ds?.current;
+  const byId = useMemo(() => new Map((ds?.cases ?? []).map((c) => [c.id, c])), [ds]);
+  const counts = useMemo(() => (ds ? tally(ds, { ...emptyProgress(ds.name), cases: ds.progress }) : null), [ds]);
 
   // Keep the case on screen in sight when it changes.
   useEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [current, open]);
 
-  if (!ds) return null;
-  const byId = new Map(ds.cases.map((c) => [c.id, c]));
+  if (!ds || !counts) return null;
   const at = ds.current ? ds.cases.findIndex((c) => c.id === ds.current) + 1 : 0;
   const tip = (label: string, id: 'dataset.previous' | 'dataset.next' | 'dataset.done') => `${label}  ${key(id)}`.trimEnd();
-  const counts = tally(ds, { ...emptyProgress(ds.name), cases: ds.progress });
 
   return (
     <section className="files dataset" aria-label="Dataset" data-open={open}>
@@ -63,6 +66,13 @@ export function DatasetSection() {
             <select className="select" value={ds.start} onChange={(e) => setStartFrom(e.target.value as StartFrom)}>
               <option value="own">This scan’s label</option>
               <option value="first">First scan’s label</option>
+            </select>
+          </label>
+          <label className="dataset-start">
+            <span>Segment names</span>
+            <select className="select" value={ds.labels} onChange={(e) => setSegmentNames(e.target.value as LabelSet)}>
+              <option value="files">From the files</option>
+              <option value="pancreas">Pancreas and lesions</option>
             </select>
           </label>
           <div className="dataset-start dataset-out">
@@ -144,4 +154,4 @@ export function DatasetSection() {
       )}
     </section>
   );
-}
+});

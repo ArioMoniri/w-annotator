@@ -119,8 +119,15 @@ export function caseAfter(ds: Dataset, id: string | null, step: 1 | -1): string 
   return ds.cases[at + step]?.id ?? null;
 }
 
-/** The name a case's mask is saved under: the case name with its image's extension, as nnU-Net wants one format. */
+/** Header-and-data formats, which the app does not write, and the single-file form it writes instead. */
+const SINGLE_FILE: Record<string, string> = { '.mhd': '.mha', '.nhdr': '.nrrd', '.hdr': '.nii.gz' };
+
+/**
+ * The name a case's mask is saved under: the case name with its image's extension, as nnU-Net wants
+ * one format. An image kept as a header and a data file gets the single-file form of its format.
+ */
 export function maskName(c: DatasetCase): string {
   const image = parts(c.image).pop()!;
-  return c.id + image.slice(baseName(image).length);
+  const ext = image.slice(baseName(image).length);
+  return c.id + (SINGLE_FILE[ext.toLowerCase()] ?? ext);
 }

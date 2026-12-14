@@ -16,7 +16,7 @@ function memory(): Storage {
   };
 }
 
-const t1: Resume = { name: 't1', root: 'D:\\data\\t1', output: 'D:\\data\\q', case: '10000_0002', start: 'first' };
+const t1: Resume = { name: 't1', root: 'D:\\data\\t1', output: 'D:\\data\\q', case: '10000_0002', start: 'first', labels: 'pancreas' };
 
 describe('commonFolder', () => {
   it('is the deepest folder holding every file, on Windows and elsewhere', () => {
@@ -54,6 +54,29 @@ describe('remembering the open dataset', () => {
     expect(loadResume(store)).toBeNull();
   });
 
+  it('reads segment names that are missing, as from before, as from the files', () => {
+    const store = memory();
+    const { labels: _, ...old } = t1;
+    store.setItem('w-annotator:dataset', JSON.stringify(old));
+    expect(loadResume(store)).toEqual({ ...t1, labels: 'files' });
+  });
+
+  it('reads segment names it does not know as from the files', () => {
+    const store = memory();
+    for (const labels of ['Pancreas', '', 1, null, ['pancreas']]) {
+      store.setItem('w-annotator:dataset', JSON.stringify({ ...t1, labels }));
+      expect(loadResume(store)).toEqual({ ...t1, labels: 'files' });
+    }
+  });
+
+  it('keeps either choice of segment names', () => {
+    const store = memory();
+    for (const labels of ['files', 'pancreas'] as const) {
+      saveResume({ ...t1, labels }, store);
+      expect(loadResume(store)?.labels).toBe(labels);
+    }
+  });
+
   it('remembers the last Save to folder of each dataset', () => {
     const store = memory();
     expect(outputFor('D:\\data\\t1', store)).toBeNull();
@@ -82,7 +105,7 @@ describe('coming back after a reload', () => {
     await resumeDataset(d);
     expect(d.reopenFolder).toHaveBeenCalledWith('D:\\data\\t1');
     expect(d.reopenOutput).toHaveBeenCalledWith('D:\\data\\q');
-    expect(d.open).toHaveBeenCalledWith([{ path: 'D:\\data\\t1\\ImagesTr\\10000_0002_0000.mha' }], { output: { name: 'q' }, case: '10000_0002', start: 'first' });
+    expect(d.open).toHaveBeenCalledWith([{ path: 'D:\\data\\t1\\ImagesTr\\10000_0002_0000.mha' }], { output: { name: 'q' }, case: '10000_0002', start: 'first', labels: 'pancreas' });
     expect(d.say).not.toHaveBeenCalled();
   });
 
@@ -90,7 +113,15 @@ describe('coming back after a reload', () => {
     const d = deps({ ...t1, output: null });
     await resumeDataset(d);
     expect(d.reopenOutput).not.toHaveBeenCalled();
-    expect(d.open).toHaveBeenCalledWith(expect.anything(), { output: null, case: '10000_0002', start: 'first' });
+    expect(d.open).toHaveBeenCalledWith(expect.anything(), { output: null, case: '10000_0002', start: 'first', labels: 'pancreas' });
+  });
+
+  it('opens with names from the files when none were remembered', async () => {
+    const d = deps(null);
+    const { labels: _, ...old } = t1;
+    d.store.setItem('w-annotator:dataset', JSON.stringify(old));
+    await resumeDataset(d);
+    expect(d.open).toHaveBeenCalledWith(expect.anything(), { output: { name: 'q' }, case: '10000_0002', start: 'first', labels: 'files' });
   });
 
   it('asks for the folder again when it cannot be reopened, as in a browser', async () => {

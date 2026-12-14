@@ -157,6 +157,15 @@ export function paceLimits(limits: unknown): PaceLimits {
   return ok(l?.messagesPerSec) && ok(l?.bytesPerSec) ? { messagesPerSec: l.messagesPerSec, bytesPerSec: l.bytesPerSec } : { messagesPerSec: 200, bytesPerSec: 20 << 20 };
 }
 
+/** The relay's largest message, documented as 2 MiB (§13). */
+const MAX_MESSAGE = 2 << 20;
+
+/** The largest message the relay takes, from `hello`, or the documented one. */
+export function maxMessage(limits: unknown): number {
+  const v = (limits as { maxMessage?: unknown } | undefined)?.maxMessage;
+  return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : MAX_MESSAGE;
+}
+
 /**
  * How fast this connection may send: half of what the relay allows, with a small burst,
  * so that even a whole-volume edit or a file transfer never reaches the limit at which the
@@ -230,6 +239,8 @@ export class RoomClient {
   private readonly waiting = new Map<number, (msg: TextMessage) => void>();
   private key: Uint8Array | null;
   private limits = paceLimits(undefined);
+  /** The largest message the relay takes; a larger one ends the connection (§13). */
+  private maxMessage = MAX_MESSAGE;
   private pace = new Pace(this.limits, 1, performance.now());
   private outbox: Waiting[] = [];
   private outboxBytes = 0;
@@ -298,6 +309,7 @@ export class RoomClient {
       if (!msg || typeof msg.t !== 'string') return;
       if (msg.t === 'hello') {
         this.limits = paceLimits(msg.limits);
+        this.maxMessage = maxMessage(msg.limits);
         ws.send(JSON.stringify(handshakeMessage(this.mode, this.seed, this.room, String(msg.nonce))));
       } else if (msg.t === 'welcome') {
         const welcome = parseWelcome(msg);
@@ -418,8 +430,7 @@ export class RoomClient {
     const bytes = 64 + (body?.length ?? 0);
     const now = performance.now();
     if (this.outbox.length === 0 && this.pace.wait(bytes, now) <= 0) {
-      this.sealAndSend({ kind, meta, body, to: opts.to, seq: opts.seq, bytes }, now);
-      return true;
+      return this.sealAndSend({ kind, meta, body, to: opts.to, seq: opts.seq, bytes }, now);
     }
     if (opts.droppable) return true;
     this.outbox.push({ kind, meta, body, to: opts.to, seq: opts.seq, bytes });
@@ -428,13 +439,18 @@ export class RoomClient {
     return true;
   }
 
-  private sealAndSend(f: Waiting, now: number): void {
-    if (!this.key || !this.ws) return;
+  /** False when the frame was not sent. */
+  private sealAndSend(f: Waiting, now: number): boolean {
+    if (!this.key || !this.ws) return false;
     // Who it is from and for goes inside the encrypted part too (see `frameIsBound`).
     const meta: Meta = { ...f.meta, f: this.self, ...(f.to ? { d: f.to } : {}) };
     const payload = seal(this.key, frameAad(this.room, this.epoch, f.kind), pack(meta, f.body));
+    const frame = encodeFrame({ kind: f.kind, to: f.to, seq: f.seq, epoch: this.epoch }, payload);
+    // The relay would end the whole connection for it. The app splits its own frames well below this.
+    if (frame.length > this.maxMessage) return false;
     this.pace.spend(payload.length + 24, now);
-    this.ws.send(encodeFrame({ kind: f.kind, to: f.to, seq: f.seq, epoch: this.epoch }, payload) as Uint8Array<ArrayBuffer>);
+    this.ws.send(frame as Uint8Array<ArrayBuffer>);
+    return true;
   }
 
   private scheduleDrain(now: number): void {

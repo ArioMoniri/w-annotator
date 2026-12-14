@@ -14,28 +14,10 @@ import {
   type Bindings,
 } from '../state/shortcuts';
 import { set } from '../state/store';
-import { MOD, isMac } from './common';
+import { isMac } from './common';
+import { mouseRows } from './mouse';
 
-const MOUSE: [string, string][] = [
-  ['Change slice', 'Scroll'],
-  ['Change slice, five at a time', 'Shift+Scroll'],
-  ['Zoom', `${MOD}+Scroll or pinch`],
-  ['Zoom the 3D view', 'Scroll or pinch'],
-  ['Brush size, with a brush tool', `${isMac ? '⌥' : 'Alt'}+Scroll`],
-  ['Pan', 'Middle-drag'],
-  ['Window / Level, except with a brush tool', 'Right-drag'],
-  ['Brightness and contrast, with the Window / Level tool', 'Two-finger scroll'],
-  ['Window from a box, with the Window / Level tool', `${MOD}-drag`],
-  ['Erase with the brush', 'Right-drag or Shift-drag'],
-  ['Select the segment under the cursor', `${isMac ? '⌥' : 'Alt'}-click`],
-  ['Apply a fill preview', 'Enter'],
-  ['Cancel a fill preview or an outline being drawn', 'Esc'],
-  ['Maximise a view', 'Double-click'],
-  ['Change the view in a pane', 'Click its name'],
-  ['Swap two panes', 'Drag a name onto another pane'],
-  ['Scroll another view', 'Drag its reference line'],
-  ['Select segment 1–9', '1 – 9'],
-];
+const MOUSE = mouseRows(isMac);
 
 const GROUPS = ['Tools', 'Segments', 'View and file'] as const;
 

@@ -3,7 +3,6 @@ import {
   DEFAULT_ORDER,
   GAP,
   LAYOUTS,
-  assignView,
   clipSegment,
   formatOrder,
   growthPlan,
@@ -109,12 +108,12 @@ describe('view order', () => {
   });
 
   it('picking a view for a pane swaps it with the view that was there', () => {
-    expect(assignView(DEFAULT_ORDER, 0, 'coronal')).toEqual(['coronal', 'sagittal', 'axial', 'volume3d']);
-    expect(assignView(DEFAULT_ORDER, 1, 'volume3d')).toEqual(['axial', 'volume3d', 'coronal', 'sagittal']);
+    expect(swapViews(DEFAULT_ORDER, DEFAULT_ORDER[0], 'coronal')).toEqual(['coronal', 'sagittal', 'axial', 'volume3d']);
+    expect(swapViews(DEFAULT_ORDER, DEFAULT_ORDER[1], 'volume3d')).toEqual(['axial', 'volume3d', 'coronal', 'sagittal']);
   });
 
   it('picking the view a pane already shows changes nothing', () => {
-    expect(assignView(DEFAULT_ORDER, 2, 'coronal')).toEqual(DEFAULT_ORDER);
+    expect(swapViews(DEFAULT_ORDER, DEFAULT_ORDER[2], 'coronal')).toEqual(DEFAULT_ORDER);
   });
 
   it('never shows a view twice', () => {
@@ -127,7 +126,7 @@ describe('view order', () => {
       [0, 'axial'],
     ];
     for (const [pane, view] of picks) {
-      order = assignView(order, pane, view);
+      order = swapViews(order, order[pane], view);
       expect(order[pane]).toBe(view);
       expect([...order].sort()).toEqual([...DEFAULT_ORDER].sort());
     }
@@ -140,7 +139,7 @@ describe('view order', () => {
 
   it('does not change the order it was given', () => {
     const before = [...DEFAULT_ORDER];
-    assignView(DEFAULT_ORDER, 0, 'coronal');
+    swapViews(DEFAULT_ORDER, DEFAULT_ORDER[0], 'coronal');
     swapViews(DEFAULT_ORDER, 'axial', 'coronal');
     expect(DEFAULT_ORDER).toEqual(before);
   });

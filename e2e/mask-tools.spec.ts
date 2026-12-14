@@ -571,6 +571,27 @@ for (const size of [
   });
 }
 
+test('with a wide system font at 1024×640, the range tip that carries the box hint stays inside the strip', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 640 });
+  await openPhantom(page);
+  // Verdana stands in for the wider fonts of some systems (Linux CI): the strip must hold up with any.
+  await page.addStyleTag({ content: ':root { --font-ui: Verdana, sans-serif; }' });
+  await page.keyboard.press('t');
+  await page.waitForTimeout(150);
+  const tip = await page.locator('.strip').evaluate((strip) => {
+    const options = strip.querySelector('.options')!;
+    const field = options.querySelector('.field.hinted') as HTMLElement | null;
+    if (!field) return null;
+    const after = getComputedStyle(field, '::after');
+    // Border-box sizing: the width includes the padding.
+    const right = field.getBoundingClientRect().left + parseFloat(after.width);
+    return { tipRight: right, optionsRight: options.getBoundingClientRect().right, overflow: options.scrollWidth - options.clientWidth };
+  });
+  expect(tip, 'the hint is folded into the range tip at 1024').not.toBeNull();
+  expect(tip!.tipRight).toBeLessThanOrEqual(tip!.optionsRight);
+  expect(tip!.overflow).toBeLessThanOrEqual(0);
+});
+
 test('in a room a cut reaches the other person, and a fill preview does not until it is applied', async ({ browser }) => {
   const host = await (await browser.newContext()).newPage();
   const guest = await (await browser.newContext()).newPage();
@@ -631,4 +652,104 @@ test('in a room a cut reaches the other person, and a fill preview does not unti
   expect(filled).toBeGreaterThan(strokes);
   await expect.poll(() => maskVoxels(host, 1)).toBe(filled);
   expect(await dump(host)).toBe(await dump(guest));
+});
+
+/* ───────────────────────── threshold range from a box ───────────────────────── */
+
+const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+
+/** Draws a box on the axial view with the main modifier held, from one offset of the view's centre to another. */
+async function modBox(page: Page, from: [number, number], to: [number, number], check?: () => Promise<void>): Promise<void> {
+  const cell = (await page.locator('[data-view="axial"]').boundingBox())!;
+  const cx = cell.x + cell.width / 2;
+  const cy = cell.y + cell.height / 2;
+  await page.keyboard.down(mod);
+  await page.mouse.move(cx + from[0], cy + from[1]);
+  await page.mouse.down();
+  await page.mouse.move(cx + (from[0] + to[0]) / 2, cy + (from[1] + to[1]) / 2, { steps: 4 });
+  await page.mouse.move(cx + to[0], cy + to[1], { steps: 4 });
+  await check?.();
+  await page.mouse.up();
+  await page.keyboard.up(mod);
+  await page.waitForTimeout(300);
+}
+
+test('with the threshold brush, a box drawn with the main modifier sets the range from what is inside, and paints nothing', async ({ page }) => {
+  await openPhantom(page);
+  await page.keyboard.press('t');
+  const hint = `${process.platform === 'darwin' ? '⌘' : 'Ctrl'}-drag a box to set the range from it.`;
+  // The hint is on the strip, or in the range's tip where the strip has no room for it.
+  await expect(page.locator('.strip').getByText(hint, { exact: true }).or(page.locator(`.strip [data-tip$="${hint}"]`)).first()).toBeAttached();
+  const before = await store<[number, number]>(page, 's.threshold');
+  const sums = await dump(page);
+
+  await modBox(page, [-30, -30], [30, 30], async () => {
+    // An outline only, over the view: the image under it stays in sight.
+    const drawn = page.locator('[data-view="axial"] .outline-draw path').first();
+    await expect(drawn).toHaveAttribute('d', /M.*L.*Z/);
+    expect(await drawn.evaluate((el) => getComputedStyle(el).fill)).toBe('none');
+  });
+  await expect(page.locator('.outline-draw')).toHaveCount(0);
+
+  // The range is the 5th to 95th percentile of the values under the box.
+  const expected = await page.evaluate(() => {
+    const w = window.__w;
+    const image = w.session.getImage();
+    const cell = document.querySelector('[data-view="axial"]')!.getBoundingClientRect();
+    const canvas = document.querySelector('[data-view="axial"] canvas')!.getBoundingClientRect();
+    const [cx, cy] = [cell.left + cell.width / 2, cell.top + cell.height / 2];
+    const values: number[] = [];
+    for (let y = cy - 30; y <= cy + 30; y++)
+      for (let x = cx - 30; x <= cx + 30; x++) {
+        const p = w.engine.canvasToWorld('axial', x - canvas.left, y - canvas.top) as number[];
+        const d = image.direction as number[];
+        const ijk = [0, 1, 2].map((a) => Math.round([0, 1, 2].reduce((sum, r) => sum + d[a * 3 + r] * (p[r] - image.origin[r]), 0) / image.spacing[a]));
+        if (ijk.every((v, i) => v >= 0 && v < image.dims[i])) values.push(image.data[ijk[0] + image.dims[0] * (ijk[1] + image.dims[1] * ijk[2])]);
+      }
+    values.sort((p, q) => p - q);
+    return { lower: values[Math.round(0.05 * (values.length - 1))], upper: values[Math.round(0.95 * (values.length - 1))], min: values[0], max: values[values.length - 1] };
+  });
+  const after = await store<[number, number]>(page, 's.threshold');
+  expect(after).not.toEqual(before);
+  // Sampling differs by a pixel here and there; the range is inside the values of the box and near its percentiles.
+  expect(after[0]).toBeGreaterThanOrEqual(expected.min);
+  expect(after[1]).toBeLessThanOrEqual(expected.max);
+  expect(Math.abs(after[0] - expected.lower)).toBeLessThanOrEqual(16);
+  expect(Math.abs(after[1] - expected.upper)).toBeLessThanOrEqual(16);
+  // The numbers show at once in the range fields.
+  await expect(page.getByRole('textbox', { name: 'Lower threshold' })).toHaveValue(String(after[0]));
+  await expect(page.getByRole('textbox', { name: 'Upper threshold' })).toHaveValue(String(after[1]));
+
+  // Nothing was painted, and there is nothing to undo.
+  expect(await dump(page)).toBe(sums);
+  expect(await store<boolean>(page, 's.dirty')).toBe(false);
+  expect(await store<boolean>(page, 's.canUndo')).toBeFalsy();
+});
+
+test('a box too small to tell, or off the image, leaves the threshold range as it was and says why', async ({ page }) => {
+  await openPhantom(page);
+  await page.keyboard.press('t');
+  const before = await store<[number, number]>(page, 's.threshold');
+
+  await modBox(page, [0, 0], [2, 2]);
+  await expect(page.locator('.toast').filter({ hasText: 'Drag a larger box over the image to set the range from it.' })).toBeVisible();
+  expect(await store<[number, number]>(page, 's.threshold')).toEqual(before);
+
+  // The image is square and the view is wider, so its left edge is beside the image.
+  const cell = (await page.locator('[data-view="axial"]').boundingBox())!;
+  const left = -cell.width / 2 + 4;
+  await modBox(page, [left, -20], [left + 12, 20]);
+  await expect(page.locator('.toast').filter({ hasText: 'Drag the box over the image to set the range from it.' })).toBeVisible();
+  expect(await store<[number, number]>(page, 's.threshold')).toEqual(before);
+  expect(await maskVoxels(page)).toBeGreaterThan(0);
+});
+
+test('the range box is in the list of mouse shortcuts', async ({ page }) => {
+  await openPhantom(page);
+  await page.keyboard.press('?');
+  const list = page.getByRole('dialog', { name: 'Settings' });
+  const row = list.locator('div').filter({ has: page.getByText('Range from a box, with the Threshold brush', { exact: true }) }).last();
+  await expect(row.locator('kbd')).toHaveText(`${process.platform === 'darwin' ? '⌘' : 'Ctrl'}-drag`);
+  // Erase all is listed with the segment actions, with no key until one is chosen.
+  await expect(list).toContainText('Erase all');
 });

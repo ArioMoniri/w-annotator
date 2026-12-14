@@ -11,6 +11,16 @@ export const PROGRESS_FILE = 'w-annotator-progress.json';
 
 export type CaseStatus = 'done' | 'skipped';
 
+/** Where segment names come from: the label files, or the pancreas and lesions set. */
+export type LabelSet = 'files' | 'pancreas';
+
+const LABEL_SETS = new Set(['files', 'pancreas']);
+
+/** The value as a label set, or null when it is not one. */
+export function labelSetOf(v: unknown): LabelSet | null {
+  return typeof v === 'string' && LABEL_SETS.has(v) ? (v as LabelSet) : null;
+}
+
 export interface CaseProgress {
   status: CaseStatus;
   /** When it was marked, as an ISO 8601 time. */
@@ -21,12 +31,16 @@ export interface CaseProgress {
   start?: StartFrom | 'empty';
   /** The sequence type the annotator wrote for the case's image (T2, FLAIR…), if any. */
   sequence?: string;
+  /** Pancreas (2) was moved to Parenchyma (3) when the case opened. */
+  parenchyma?: true;
 }
 
 export interface Progress {
   version: 1;
   /** The dataset folder's name. */
   dataset: string;
+  /** Where segment names come from; absent in files written before the choice existed. */
+  labels?: LabelSet;
   cases: Record<string, CaseProgress>;
 }
 
@@ -49,6 +63,8 @@ export function parseProgress(text: string): Progress {
   const top = doc as Record<string, unknown>;
   if (top.version !== 1 || typeof top.cases !== 'object' || top.cases === null) return emptyProgress('');
   const out = emptyProgress(typeof top.dataset === 'string' ? top.dataset : '');
+  const labels = labelSetOf(top.labels);
+  if (labels) out.labels = labels;
   for (const [id, raw] of Object.entries(top.cases as Record<string, unknown>)) {
     if (typeof raw !== 'object' || raw === null) continue;
     const e = raw as Record<string, unknown>;
@@ -58,6 +74,7 @@ export function parseProgress(text: string): Progress {
     if (typeof e.start === 'string' && STARTS.has(e.start)) entry.start = e.start as CaseProgress['start'];
     const sequence = typeof e.sequence === 'string' ? cleanSequence(e.sequence) : '';
     if (sequence) entry.sequence = sequence;
+    if (e.parenchyma === true) entry.parenchyma = true;
     out.cases[id] = entry;
   }
   return out;
@@ -67,7 +84,8 @@ export function parseProgress(text: string): Progress {
 export function serialiseProgress(p: Progress): string {
   const cases: Record<string, CaseProgress> = {};
   for (const id of Object.keys(p.cases).sort()) cases[id] = p.cases[id];
-  return `${JSON.stringify({ version: p.version, dataset: p.dataset, cases }, null, 2)}\n`;
+  const labels = p.labels ? { labels: p.labels } : {};
+  return `${JSON.stringify({ version: p.version, dataset: p.dataset, ...labels, cases }, null, 2)}\n`;
 }
 
 /** A copy of `p` with `id` marked. */

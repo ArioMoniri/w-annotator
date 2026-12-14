@@ -11,12 +11,15 @@ import {
   toLabelmap,
   toRenderable,
   writeMask,
+  writeVolume,
   type InputFile,
 } from './io';
+import { gzipAsync } from './io/util';
 import type { ScalarArray, VolumeData } from './io/types';
 import { caseAfter, maskName as caseMaskName, readLayout, startLabel, type StartFrom } from './dataset/layout';
 import { bundleMasks, bundleName, fitsEmail, packBundle, sizeText, type BundleFile } from './dataset/bundle';
-import { PROGRESS_FILE, emptyProgress, nextToDo, parseProgress, serialiseProgress, tally, type CaseProgress } from './dataset/progress';
+import { PROGRESS_FILE, emptyProgress, nextToDo, parseProgress, serialiseProgress, tally, type CaseProgress, type LabelSet } from './dataset/progress';
+import { PANCREAS, PARENCHYMA, activeFor, addable, fitsLabelSet, labelFor, needsParenchyma, segmentsFor } from './dataset/labelset';
 import { commonFolder, outputFor, rememberOutputFor, resumeDataset, saveResume } from './dataset/resume';
 import type { FolderFile, OutputFolder } from './platform';
 import { hexToRgb } from './viewer/geometry';
@@ -29,11 +32,13 @@ import { sliceAxisFor } from './mask/interpolate';
 import {
   combine,
   countIslands,
+  eraseAll,
   fillHoles,
   formatVoxels,
   grow,
   islandAt,
   keepLargestIsland,
+  relabel,
   removeSmallIslands,
   segmentStats,
   shrink,
@@ -51,6 +56,7 @@ import {
   diffMask,
   encodePatch,
   patchSlices,
+  patchWithin,
   restoreWhere,
   splitPatch,
   type Patch,
@@ -86,14 +92,14 @@ import {
   type Welcome,
 } from './collab/protocol';
 import { forgetRoom, rememberRoom, savedRooms } from './collab/rooms';
-import { applySegOp, parseSegOp, segmentOps, type SegOp } from './collab/segops';
+import { applySegOp, parseSegOp, segmentOps, sharedSegment, type SegOp } from './collab/segops';
 import { PartAssembler, SLAB_SLICES, TokenBucket, gunzipExactly, maxPacked, slabRanges, splitParts } from './collab/transfer';
 import { conflictPatch, mergeMasks, mergeSummary, type Conflicts } from './mask/merge';
 import { fingerprint } from './mask/recovery';
 import * as engine from './viewer/engine';
 import { indexToWorld, voxelAt } from './viewer/geometry';
-import { mrWindows, sampleValues } from './viewer/window';
-import { EDIT_TOOLS, SEGMENT_COLORS, dropToastActions, get, set, toast, useStore, type Peer, type RoomState, type ToolId, type ViewId } from './state/store';
+import { boxValues, isCt, looksLikeCt, mrWindows, percentileRange, sampleValues, startThreshold, startWindow } from './viewer/window';
+import { EDIT_TOOLS, SEGMENT_COLORS, dropToastActions, effectiveCt, get, set, toast, useStore, type Peer, type RoomState, type ToolId, type ViewId } from './state/store';
 import * as platform from './platform';
 import { appLog } from './report';
 import { SAMPLE_WINDOW, loadSample, makeSample } from './sample';
@@ -120,6 +126,8 @@ interface MaskEntry {
   activeSegment: number;
   removed: Map<number, SegmentInfo>;
   path?: string;
+  /** The pancreas and lesions set applies to this mask: only a dataset case's own mask, never one opened over it. */
+  pancreas?: boolean;
 }
 const masks = new MaskSet<MaskEntry>();
 let maskSeq = 0;
@@ -368,8 +376,20 @@ let datasetFiles = new Map<string, FolderFile>();
 let caseSequences = new Map<string, string>();
 /** Where finished masks of the dataset go, once picked. */
 let outputFolder: OutputFolder | null = null;
-/** The mask of the case on screen as it was opened, to tell whether it was changed, and where it came from. */
-let caseStart: { data: Uint8Array; from: CaseProgress['start'] } | null = null;
+/**
+ * The mask of the case on screen as it was opened, to tell whether it was changed, and where it came from.
+ * `parenchyma` is true when its Pancreas was moved to Parenchyma as it opened.
+ */
+let caseStart: { data: Uint8Array; from: CaseProgress['start']; parenchyma: boolean } | null = null;
+/** The move of Pancreas to Parenchyma has been told once for the open dataset; after that the unsaved dot and Undo cover it. */
+let movedTold = false;
+/** A label numbered another way has been told once for the open dataset. */
+let otherTold = false;
+/**
+ * Cases being opened. Meanwhile the segment list is empty for a moment, so Paint over is not reset
+ * as rows come and go; it is checked once the case's rows are in place (`checkPaintOver`).
+ */
+let casesOpening = 0;
 
 const leafOf = (path: string) => path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
 
@@ -377,8 +397,14 @@ const leafOf = (path: string) => path.slice(Math.max(path.lastIndexOf('/'), path
  * Asks to save the active mask first when it has unsaved edits, then runs `go`.
  * A dataset case with an output folder is saved there and marked done.
  */
-function afterSaving(go: () => void): void {
+function afterSaving(go: () => void, changed = false): void {
   if (!anyUnsaved()) {
+    go();
+    return;
+  }
+  // A case as it opened (the Parenchyma start included) has nothing to lose. `changed` says it is known not to be.
+  if (!changed && caseUntouched()) {
+    emit('discarded');
     go();
     return;
   }
@@ -423,7 +449,11 @@ export async function openDataset(files: FolderFile[], resume?: ResumeAt): Promi
     datasetRoot = files.every((f) => f.onDisk) ? commonFolder(files.map((f) => f.path)) : null;
     for (const f of files) appLog.noteName(leafOf(f.path));
     const start = resume?.start ?? get().dataset?.start ?? 'own';
-    set({ dataset: { ...layout, current: null, start, output: null, progress: {} } });
+    // Segment names belong to a dataset: a new one starts from its files, unless its Save to folder says otherwise.
+    const labels = resume?.labels ?? 'files';
+    movedTold = false;
+    otherTold = false;
+    set({ dataset: { ...layout, current: null, start, labels, output: null, progress: {} } });
     persist();
     void startDataset(resume);
   });
@@ -434,6 +464,7 @@ interface ResumeAt {
   output: OutputFolder | null;
   case: string | null;
   start: StartFrom;
+  labels?: LabelSet;
 }
 
 /** The dataset folder and the Save to folder on this computer (desktop app), for coming back after a reload. */
@@ -443,7 +474,7 @@ let outputPath: string | null = null;
 /** Remembers the open dataset for this window, so a reload comes back to it. */
 function persist(): void {
   const ds = get().dataset;
-  saveResume(ds ? { name: ds.name, root: datasetRoot, output: outputPath, case: ds.current, start: ds.start } : null);
+  saveResume(ds ? { name: ds.name, root: datasetRoot, output: outputPath, case: ds.current, start: ds.start, labels: ds.labels } : null);
 }
 
 /**
@@ -509,6 +540,7 @@ export async function openCase(id: string, asked = false): Promise<void> {
     return;
   }
   const imageName = leafOf(c.image);
+  casesOpening++;
   try {
     set({ busy: `Opening ${c.id}…` });
     await nextFrame();
@@ -522,12 +554,16 @@ export async function openCase(id: string, asked = false): Promise<void> {
     const saved = ds.progress[c.id]?.status === 'done' && outputFolder ? await outputFolder.read(maskName) : null;
     const from = saved ? null : startLabel(ds, c, ds.start);
     let start: CaseProgress['start'] = 'empty';
+    // What the file says of its values, for the pancreas names below.
+    let given: Pick<VolumeData, 'labels' | 'colors'> = {};
     if (saved) {
       const lab = await readVolumeAsync([{ name: maskName, bytes: saved }]);
+      given = lab;
       await loadMask({ ...lab, name: maskName });
     } else if (from) {
       const label = await readFolderFile(from);
       const lab = await readVolumeAsync([label]);
+      given = lab;
       const added = await loadMask({ ...lab, name: maskName });
       start = from === c.label ? 'own' : 'first';
       // A label taken from another scan is new for this case until it is saved.
@@ -540,7 +576,11 @@ export async function openCase(id: string, asked = false): Promise<void> {
       if (masks.active) masks.active.name = maskName;
       syncRows();
     }
-    caseStart = mask ? { data: (mask.data as Uint8Array).slice(), from: saved ? ds.progress[c.id]?.start : start } : null;
+    // Pancreas moved to Parenchyma: only on a label the case starts from, never on a mask saved for it, nor in a room.
+    const moved = applyLabelSet(get().dataset?.labels ?? 'files', given, !saved && !!from && !room);
+    caseStart = mask
+      ? { data: (mask.data as Uint8Array).slice(), from: saved ? ds.progress[c.id]?.start : start, parenchyma: saved ? ds.progress[c.id]?.parenchyma === true : moved }
+      : null;
     if (c.channels > 1) toast('info', `${c.id} has ${c.channels} channels. The first one is shown.`);
     set({ dataset: { ...get().dataset!, current: c.id } });
     persist();
@@ -549,7 +589,63 @@ export async function openCase(id: string, asked = false): Promise<void> {
     toast('error', describeError(err, imageName));
   } finally {
     set({ busy: null });
+    // Paint over stays from case to case while its row is there and is not the one being painted.
+    if (--casesOpening === 0) checkPaintOver();
   }
+}
+
+/**
+ * Gives the case's mask the pancreas and lesions rows, when that set is chosen and the
+ * mask is numbered for it (`fitsLabelSet`). With `move`, a mask with Pancreas and without
+ * Parenchyma or Duct has Pancreas moved to Parenchyma, as one undo step; PDAC and lesions stay.
+ * True when it was moved.
+ */
+function applyLabelSet(labels: LabelSet, file: Pick<VolumeData, 'labels' | 'colors'>, move: boolean): boolean {
+  set({ pancreasSet: false });
+  if (labels !== 'pancreas' || !mask) return false;
+  // The rows `loadMask` just gave are one per value in the mask (none for an empty case), so the mask need not be read again.
+  const present = get().segments.map((s) => s.index);
+  if (!fitsLabelSet(present, file.labels)) {
+    if (!otherTold) toast('info', 'This label uses other numbers, so its own names are kept.');
+    otherTold = true;
+    return false;
+  }
+  const segments: SegmentInfo[] = segmentsFor(present, file.labels).map(({ index, name }) => ({
+    index,
+    name,
+    color: file.colors?.[index] ? rgbToHex(file.colors[index]) : SEGMENT_COLORS[(index - 1) % SEGMENT_COLORS.length],
+    visible: true,
+    locked: false,
+  }));
+  set({ segments, activeSegment: activeFor(present), pancreasSet: true });
+  const n = move && needsParenchyma(present) ? editMask((d) => void relabel(d, PANCREAS, PARENCHYMA)) : 0;
+  // Rows 1 to 4 are listed already; after the move only the row to start on changes.
+  if (n > 0) set({ activeSegment: activeFor(present.map((v) => (v === PANCREAS ? PARENCHYMA : v))) });
+  pushSegments();
+  if (n === 0) return false;
+  if (!movedTold) {
+    movedTold = true;
+    toast('info', `Moved Pancreas to Parenchyma, ${volumeOf(n)}`, { label: 'Undo', run: undo });
+  }
+  return true;
+}
+
+/**
+ * Where segment names come from for the dataset: the label files, or the pancreas and
+ * lesions set. The case on screen opens again with them, asking first about edits.
+ * The choice is kept in the Save to folder, so the group keeps it.
+ */
+export function setSegmentNames(labels: LabelSet): void {
+  const ds = get().dataset;
+  if (!ds || ds.labels === labels) return;
+  const apply = () => {
+    const now = get().dataset!;
+    set({ dataset: { ...now, labels } });
+    persist();
+    if (outputFolder) writeProgress(now.progress).catch(() => toast('error', `Couldn't write to ${now.output}. Check that the folder is writable.`));
+  };
+  if (ds.current) reopenCaseWith(ds.current, apply);
+  else apply();
 }
 
 /**
@@ -588,12 +684,18 @@ async function takeOutputFolder(picked: OutputFolder, { quiet = false }: { quiet
   }
   appLog.noteName(picked.name);
   const bytes = picked.files.includes(PROGRESS_FILE) ? await picked.read(PROGRESS_FILE) : null;
-  const known = bytes ? parseProgress(new TextDecoder().decode(bytes)).cases : {};
+  const earlier = bytes ? parseProgress(new TextDecoder().decode(bytes)) : null;
+  const known = earlier?.cases ?? {};
   outputFolder = picked;
   outputPath = picked.path ?? null;
   if (datasetRoot && outputPath) rememberOutputFor(datasetRoot, outputPath);
-  set({ dataset: { ...get().dataset!, output: picked.name, progress: known } });
+  // The folder keeps the segment names chosen for its group.
+  const before = get().dataset!;
+  const labels = earlier?.labels ?? before.labels;
+  set({ dataset: { ...before, output: picked.name, progress: known, labels } });
   persist();
+  // A case on screen as it opened takes the folder's names at once; an edited one keeps its rows until the next case.
+  if (labels !== before.labels && before.current && !pickingForCase && nothingToLose()) void openCase(before.current, true);
   const { done, skipped } = tally(ds, { ...emptyProgress(ds.name), cases: known });
   if (!quiet && done + skipped > 0) toast('info', `${picked.name} already has ${done} done and ${skipped} skipped. They keep their status.`);
   return true;
@@ -601,7 +703,7 @@ async function takeOutputFolder(picked: OutputFolder, { quiet = false }: { quiet
 
 async function writeProgress(cases: Record<string, CaseProgress>): Promise<void> {
   const ds = get().dataset!;
-  const text = serialiseProgress({ ...emptyProgress(ds.name), cases });
+  const text = serialiseProgress({ ...emptyProgress(ds.name), labels: ds.labels, cases });
   await outputFolder!.write(PROGRESS_FILE, new TextEncoder().encode(text));
 }
 
@@ -642,30 +744,57 @@ export function setSequence(text: string): void {
   if (outputFolder) writeProgress(cases).catch(() => toast('error', `Couldn't write to ${ds.output}. Check that the folder is writable.`));
 }
 
+/** True while a folder is picked for Done or Skip, which go on from the case themselves: the folder's names must not open it again. */
+let pickingForCase = false;
+
+/** The Save to folder, asked for first when there is none, on the way to Done or Skip. False when none was picked. */
+async function folderForCase(): Promise<boolean> {
+  if (outputFolder) return true;
+  pickingForCase = true;
+  try {
+    return await chooseOutputFolder();
+  } finally {
+    pickingForCase = false;
+  }
+}
+
 /** Saves the case on screen into the output folder and marks it done. True when written. */
 async function saveCase(): Promise<boolean> {
   const ds = get().dataset;
   if (!ds?.current || !mask) return false;
-  if (!outputFolder && !(await chooseOutputFolder())) return false;
+  if (!(await folderForCase())) return false;
   cancelFillPreview(PREVIEW_CANCELLED);
   flushEdits();
   const c = ds.cases.find((x) => x.id === ds.current)!;
   const name = caseMaskName(c);
-  const labels: Record<number, string> = {};
-  const colors: Record<number, [number, number, number]> = {};
-  for (const seg of get().segments) {
-    labels[seg.index] = seg.name;
-    colors[seg.index] = hexToRgb(seg.color);
-  }
   try {
-    await outputFolder!.write(name, writeMask({ ...mask, name, labels, colors }, formatOf(name)));
     const data = mask.data as Uint8Array;
-    const changed = !caseStart || caseStart.data.length !== data.length || caseStart.data.some((v, i) => v !== data[i]);
-    const entry: CaseProgress = { status: 'done', at: new Date().toISOString(), changed, start: caseStart?.from ?? 'empty', ...sequenceEntry() };
+    const changed = !caseStart || !sameVoxels(caseStart.data, data);
+    // Packing and writing take a while, and editing goes on meanwhile: what changes after this is not in the file.
+    const edits = voxelEdits;
+    const rows = rowsKey(get().segments);
+    await outputFolder!.write(name, await encodeMask(maskForSave(mask, get().segments, name), formatOf(name)));
+    const entry: CaseProgress = {
+      status: 'done',
+      at: new Date().toISOString(),
+      changed,
+      start: caseStart?.from ?? 'empty',
+      ...sequenceEntry(),
+      ...(caseStart?.parenchyma ? { parenchyma: true as const } : {}),
+    };
     const cases = { ...get().dataset!.progress, [c.id]: entry };
     await writeProgress(cases);
-    set({ dataset: { ...get().dataset!, progress: cases }, dirty: false, maskName: name });
+    flushEdits();
+    const later = voxelEdits !== edits || rowsKey(get().segments) !== rows;
+    set({ dataset: { ...get().dataset!, progress: cases }, maskName: name, ...(later ? {} : { dirty: false }) });
+    if (later) {
+      toast('info', 'Edits made while saving are not in the file yet. Press Done again to save them.');
+      return false;
+    }
     emit('saved');
+    if (get().pancreasSet && data.includes(PANCREAS) && data.includes(PARENCHYMA)) {
+      toast('info', `${c.id}: Pancreas and Parenchyma are both painted. Move one into the other if that was not meant.`);
+    }
     return true;
   } catch {
     toast('error', `Couldn't save ${name} to ${ds.output ?? 'the folder'}. Check that the folder is writable.`);
@@ -681,18 +810,31 @@ function openNextToDo(): void {
   else toast('success', `Every case is done or skipped. The masks are in ${ds.output}.`, { label: 'Zip for email', run: () => void zipOutput() });
 }
 
+/** True while Done is saving, so a second press does not save and move on twice. */
+let finishing = false;
+
 /** "Done and next": saves the case into the output folder, marks it done and opens the next one to do. */
 export async function finishCase(): Promise<void> {
-  if (!get().dataset?.current) return;
-  if (await saveCase()) openNextToDo();
+  if (!get().dataset?.current || finishing) return;
+  finishing = true;
+  try {
+    if (await saveCase()) openNextToDo();
+  } finally {
+    finishing = false;
+  }
+}
+
+/** A segment list as a file keeps it: values, names and colours. */
+function rowsKey(list: SegmentInfo[]): string {
+  return JSON.stringify(list.map((x) => [x.index, x.name, x.color]));
 }
 
 /** Marks the case skipped (nothing is saved for it) and opens the next one to do. */
 export async function skipCase(asked = false): Promise<void> {
   const ds = get().dataset;
   if (!ds?.current) return;
-  if (!outputFolder && !(await chooseOutputFolder())) return;
-  if (!asked && get().dirty) {
+  if (!(await folderForCase())) return;
+  if (!asked && get().dirty && !caseUntouched()) {
     set({
       confirm: {
         title: `Skip ${ds.current}?`,
@@ -744,7 +886,7 @@ async function zipNow(): Promise<void> {
       else missing.push(baseName(name));
     }
     count = files.length;
-    const progress = (await folder.read(PROGRESS_FILE)) ?? new TextEncoder().encode(serialiseProgress({ ...emptyProgress(ds.name), cases: ds.progress }));
+    const progress = (await folder.read(PROGRESS_FILE)) ?? new TextEncoder().encode(serialiseProgress({ ...emptyProgress(ds.name), labels: ds.labels, cases: ds.progress }));
     files.push({ name: PROGRESS_FILE, bytes: progress });
     zip = packBundle(ds.output, files);
   } finally {
@@ -788,20 +930,47 @@ export function setStartFrom(start: StartFrom): void {
     apply();
     return;
   }
+  reopenCaseWith(id, apply);
+}
+
+/**
+ * Applies a change to the dataset's settings, then opens case `id` again with it. A mask as it
+ * was when the case opened has nothing to lose, even one started from another scan; an edited
+ * one, or another open mask with unsaved edits, asks to save first. The mask is compared with
+ * how it opened once only.
+ */
+function reopenCaseWith(id: string, apply: () => void): void {
   const reopen = () => {
     apply();
     void openCase(id, true);
   };
-  // A mask as it was when the case opened has nothing to lose, even one started from another scan.
-  if (unchangedSinceOpened()) reopen();
-  else afterSaving(reopen);
+  if (nothingToLose()) reopen();
+  else afterSaving(reopen, true);
+}
+
+/** The case mask as it opened, and no other open mask unsaved: opening the case again loses nothing. */
+function nothingToLose(): boolean {
+  return !masks.others.some((entry) => entry.dirty) && unchangedSinceOpened();
 }
 
 function unchangedSinceOpened(): boolean {
   if (!mask || !caseStart) return false;
   flushEdits();
-  const data = mask.data as Uint8Array;
-  return caseStart.data.length === data.length && caseStart.data.every((v, i) => v === data[i]);
+  return sameVoxels(caseStart.data, mask.data as Uint8Array);
+}
+
+function sameVoxels(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * A dataset case still as it opened, with no other mask unsaved: moving on loses nothing, so nothing is asked.
+ * A label taken from another scan is new for this case until it is saved, so that one still asks.
+ */
+function caseUntouched(): boolean {
+  return !!get().dataset?.current && caseStart?.from !== 'first' && !masks.others.some((entry) => entry.dirty) && unchangedSinceOpened();
 }
 
 export function closeDataset(): void {
@@ -811,7 +980,7 @@ export function closeDataset(): void {
   outputPath = null;
   datasetRoot = null;
   caseStart = null;
-  set({ dataset: null });
+  set({ dataset: null, pancreasSet: false });
   persist();
 }
 
@@ -843,9 +1012,13 @@ async function loadImage(vol: VolumeData, path?: string): Promise<void> {
   const renderable = toRenderable(vol);
   const range = dataRange(renderable.data);
   // CT-like data opens on a soft-tissue window; everything else on a percentile window.
-  const looksLikeCt = range[0] <= -500 && range[1] > 300;
+  const ct = looksLikeCt(range);
   const auto = autoWindow(renderable);
-  const voi = looksLikeCt ? { lower: -160, upper: 240 } : auto;
+  // From one CT to the next the window and threshold range stay, as the image before was
+  // looked at: by the preset list chosen for it, or else the guess. Display and tool settings only.
+  const was = get();
+  const last = was.image && was.voi ? { ct: isCt(was.image, was.windowSet), voi: was.voi, threshold: was.threshold } : null;
+  const voi = startWindow({ ct, auto }, last);
   cancelFillPreview();
   image = renderable;
   // What was kept of a room belonged to the image before this one.
@@ -859,7 +1032,7 @@ async function loadImage(vol: VolumeData, path?: string): Promise<void> {
       name: vol.name,
       dims: vol.dims,
       range,
-      ct: looksLikeCt,
+      ct,
       auto,
       mr: mrWindows(sampleValues(renderable.data, 200_003)),
       path,
@@ -868,6 +1041,7 @@ async function loadImage(vol: VolumeData, path?: string): Promise<void> {
     windowSet: null,
     // No case of the dataset is on screen until `openCase` says which one this is.
     dataset: get().dataset && { ...get().dataset!, current: null },
+    pancreasSet: false,
     voi,
     hover: null,
     maximized: null,
@@ -878,7 +1052,7 @@ async function loadImage(vol: VolumeData, path?: string): Promise<void> {
   // The viewport elements mount when `image` is set; wait for them.
   await nextFrame();
   await engine.showImage(renderable, voi);
-  set({ threshold: looksLikeCt ? [100, Math.round(range[1])] : [Math.round((auto.lower + auto.upper) / 2), Math.round(range[1])] });
+  set({ threshold: startThreshold({ ct, range, auto }, last) });
   installBlankMask();
   setTool('crosshair');
 }
@@ -906,9 +1080,11 @@ async function loadMask(vol: VolumeData, path?: string): Promise<boolean> {
   const sameDims = vol.dims.every((n, i) => n === image!.dims[i]);
   // Within a tenth of a voxel the grids are the same. Anything else goes through
   // world coordinates, so a mask stored in another axis order is never mirrored.
+  let label: VolumeData | null = null;
   if (!sameGrid(vol, image, Math.min(...image.spacing) * 0.1)) {
     fitted = resampleNearest(vol, image);
-    const kept = labelValues(toLabelmap(fitted)).length;
+    label = toLabelmap(fitted);
+    const kept = labelValues(label).length;
     if (kept === 0 && labelValues(toLabelmap(vol)).length > 0) {
       toast('error', "This mask doesn't overlap the image. Check that it belongs to this scan.");
       return false;
@@ -920,7 +1096,7 @@ async function loadMask(vol: VolumeData, path?: string): Promise<boolean> {
         : `The mask is ${vol.dims.join(' × ')} but the image is ${image.dims.join(' × ')}. It was resampled to fit.`,
     );
   }
-  const label = toLabelmap(fitted);
+  label ??= toLabelmap(fitted);
   const data = label.data === vol.data ? (label.data as Uint8Array).slice() : (label.data as Uint8Array);
   const before = mask?.data as Uint8Array | undefined;
   const next: VolumeData = { ...image, name: vol.name, data, labels: vol.labels };
@@ -979,8 +1155,8 @@ function installMask(vol: VolumeData, add = false, path?: string): void {
   removedSegments.clear();
   syncHistoryFlags();
   engine.showMask(vol);
-  // A newly opened mask is shown, whatever the last one was set to.
-  set({ segments: [], activeSegment: 0, maskHidden: false, newSegment: null });
+  // A newly opened mask is shown, whatever the last one was set to. The pancreas set is the case's to give (`applyLabelSet`).
+  set({ segments: [], activeSegment: 0, maskHidden: false, newSegment: null, pancreasSet: false });
   engine.setMaskStyle(get().opacity, get().outlineOnly);
   engine.set3dImageVisible(get().show3dImage);
   set({ stats: {} });
@@ -1017,6 +1193,7 @@ function park(): void {
     segments: s.segments,
     activeSegment: s.activeSegment,
     removed: new Map(removedSegments),
+    pancreas: s.pancreasSet,
   });
 }
 
@@ -1053,6 +1230,7 @@ function mount(entry: MaskEntry): void {
     maskName: entry.name,
     dirty: entry.dirty,
     stats: {},
+    pancreasSet: entry.pancreas === true,
   });
   syncHistoryFlags();
   engine.setMaskStyle(get().opacity, get().outlineOnly);
@@ -1245,6 +1423,30 @@ export function setToolOption(
   applyTool();
 }
 
+/**
+ * Sets the threshold range from image values under a box: the 5th to 95th percentile.
+ * A box off the image, or too small to tell, is refused and the range stays.
+ */
+export function thresholdFromValues(values: ArrayLike<number>): void {
+  if (values.length === 0) {
+    toast('info', 'Drag the box over the image to set the range from it.');
+    return;
+  }
+  const range = percentileRange(values);
+  if (!range) {
+    toast('info', 'Drag a larger box over the image to set the range from it.');
+    return;
+  }
+  setToolOption({ threshold: range });
+}
+
+/** With the threshold brush: a box drawn on a slice view, by two corners in the view's pixels, sets the range. Nothing is painted. */
+export function thresholdFromBox(view: ViewId, a: [number, number], b: [number, number]): void {
+  const frame = view === 'volume3d' ? null : engine.viewFrame(view);
+  if (!image || !frame) return;
+  thresholdFromValues(boxValues(image, frame, a, b));
+}
+
 export function setVoi(lower: number, upper: number): void {
   if (upper <= lower) upper = lower + 1;
   set({ voi: { lower, upper } });
@@ -1347,6 +1549,7 @@ function flushEdits(): void {
   retireUndoToasts();
   applyPatch(shadow, patch, 'after');
   history.add(patch);
+  voxelEdits++;
   roomSend({ k: 'patch', patch });
   scheduleStats();
   if (!get().dirty && !isGuestView()) set({ dirty: true });
@@ -1448,6 +1651,7 @@ export function undo(): void {
     writeOwn(p, 'before');
     dropSplitSegments(p);
   }
+  voxelEdits++;
   set({ dirty: !isGuestView() });
   syncHistoryFlags();
   emit('edit');
@@ -1460,6 +1664,7 @@ export function redo(): void {
   if (!patches) return;
   retireUndoToasts();
   for (const p of patches) writeOwn(p, 'after');
+  voxelEdits++;
   set({ dirty: !isGuestView() });
   syncHistoryFlags();
   emit('edit');
@@ -1467,6 +1672,8 @@ export function redo(): void {
 
 /** The patch of the last direct edit, for a caller that ties more to that undo step. */
 let lastEdit: Patch | null = null;
+/** Counts changes to the voxels made here (tools, operations, undo, redo), so a save can tell whether any came while it ran. */
+let voxelEdits = 0;
 
 /** Run a direct edit of the mask buffer as one undo step. Returns changed voxel count. */
 function editMask(fn: (data: Uint8Array) => void): number {
@@ -1482,6 +1689,7 @@ function editMask(fn: (data: Uint8Array) => void): number {
   applyPatch(shadow, patch, 'after');
   history.add(patch);
   history.commit();
+  voxelEdits++;
   roomSend({ k: 'patch', patch });
   engine.refreshMask(patchSlices(patch, sliceSize()));
   set({ dirty: !isGuestView() });
@@ -1542,17 +1750,31 @@ export function addSegment(): void {
   const used = new Set(s.segments.map((x) => x.index));
   let index = 1;
   while (used.has(index)) index++;
+  // A dataset under the pancreas set gives 1 to 11 a meaning, whether or not this mask is numbered for it.
+  if (s.dataset?.labels === 'pancreas') index = addable([...used]).next ?? 256;
   if (index > 255) {
     toast('error', 'A mask can hold up to 255 segments.');
     return;
   }
-  const seg: SegmentInfo = {
-    index,
-    name: `Segment ${index}`,
-    color: SEGMENT_COLORS[(index - 1) % SEGMENT_COLORS.length],
-    visible: true,
-    locked: false,
-  };
+  addRow(index, `Segment ${index}`);
+}
+
+/**
+ * Adds the row for label value `index` from the pancreas and lesions set (the add menu):
+ * named as the set names it, or `Segment N` for a value outside it. One already listed is chosen.
+ */
+export function addSegmentFromSet(index: number): void {
+  if (!image || !Number.isInteger(index) || index < 1 || index > 255) return;
+  if (get().segments.some((x) => x.index === index)) {
+    selectSegment(index);
+    return;
+  }
+  addRow(index, labelFor(index)?.name ?? `Segment ${index}`);
+}
+
+function addRow(index: number, name: string): void {
+  const s = get();
+  const seg: SegmentInfo = { index, name, color: SEGMENT_COLORS[(index - 1) % SEGMENT_COLORS.length], visible: true, locked: false };
   updateSegments([...s.segments, seg].sort((a, b) => a.index - b.index), index);
   // Its row animates in and holds a highlight; rows that come from a file or the room do not.
   set({ newSegment: index });
@@ -1599,6 +1821,64 @@ export function deleteSegment(index: number): void {
   updateSegments(rest, active);
   if (rest.length === 0 && EDIT_TOOLS.includes(s.tool)) setTool('crosshair');
   toast('info', `${seg.name} deleted`, n > 0 ? { label: 'Undo', run: undo } : undefined);
+}
+
+/** "A", "A and B", "A, B and C". */
+function listed(names: string[]): string {
+  return names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * Empties every segment of the active mask, after a confirm. Locked segments keep their
+ * voxels and every row stays. One undo step; in a room everyone gets it as one edit.
+ */
+export function eraseAllMask(): void {
+  if (!mask) return;
+  if (isGuestView()) {
+    toast('info', WHOLE_MASK_OFF);
+    return;
+  }
+  flushEdits();
+  const painted = labelValues(mask);
+  const segments = get().segments;
+  const lockedValues = new Set(segments.filter((x) => x.locked).map((x) => x.index));
+  if (painted.length === 0) {
+    toast('info', 'The mask is empty.');
+    return;
+  }
+  if (painted.every((v) => lockedValues.has(v))) {
+    toast('info', 'Every painted segment is locked. Unlock one to erase it.');
+    return;
+  }
+  const lockedNames = segments.filter((x) => x.locked && painted.includes(x.index)).map((x) => x.name);
+  set({
+    confirm: {
+      title: 'Erase the whole mask?',
+      body: `Every segment is emptied. The segments stay in the list.${room ? ' Everyone in the room sees it.' : ''}${lockedNames.length > 0 ? ' Locked segments keep their voxels.' : ''}`,
+      confirm: 'Erase',
+      danger: true,
+      run: () => void eraseNow(painted),
+    },
+  });
+}
+
+/**
+ * Erase all, once confirmed. The mask was read for the question, so it is not read again before
+ * the busy state shows. Locks are read again: in a room someone may have changed one meanwhile.
+ */
+async function eraseNow(painted: number[]): Promise<void> {
+  if (!mask || isGuestView()) return;
+  const locked = get().segments.filter((x) => x.locked);
+  const lockedValues = new Set(locked.map((x) => x.index));
+  const lockedNames = locked.filter((x) => painted.includes(x.index)).map((x) => x.name);
+  // A fill preview was worked out from the mask as it was.
+  cancelFillPreview(PREVIEW_CANCELLED);
+  const n = await runOperation('Erasing…', (d) => {
+    eraseAll(d, lockedValues);
+  });
+  if (n <= 0) return;
+  const text = lockedNames.length === 0 ? 'Mask erased' : `Erased the mask except ${listed(lockedNames)}, which ${lockedNames.length === 1 ? 'is' : 'are'} locked`;
+  toast('info', text, { label: 'Undo', run: undo });
 }
 
 /** The active segment if it can be edited now; otherwise says why not and returns null. */
@@ -1936,7 +2216,11 @@ function scheduleStats(delay = 250): void {
   }, delay);
 }
 
-export function refreshStats(): SegmentStats[] {
+/**
+ * Measures every segment. The image values (mean, SD, min, max) are read only for the
+ * Measurements sheet: the list needs only the volumes, and reading the image costs most.
+ */
+export function refreshStats(values = get().measurementsOpen): SegmentStats[] {
   if (statsTimer) clearTimeout(statsTimer);
   statsTimer = null;
   // A guest of a view-through-host room holds only the planes they have looked at:
@@ -1945,7 +2229,7 @@ export function refreshStats(): SegmentStats[] {
     set({ stats: {} });
     return [];
   }
-  const sameGridImage = image && image.data.length === mask.data.length ? image.data : null;
+  const sameGridImage = values && image && image.data.length === mask.data.length ? image.data : null;
   const list = segmentStats(mask.data as Uint8Array, sameGridImage, mask.dims, mask.spacing);
   const stats: Record<number, SegmentStats> = {};
   for (const s of list) stats[s.label] = s;
@@ -1976,15 +2260,22 @@ export function openMeasurements(): void {
     return;
   }
   flushEdits();
-  refreshStats();
+  refreshStats(true);
   set({ measurementsOpen: true });
+}
+
+/** The measurements CSV with its image value columns marked as HU, for a CT. */
+function inHu(csv: string): string {
+  const [head, ...rest] = csv.split('\n');
+  return [head.replace(/,Mean,SD,Min,Max$/, ',Mean (HU),SD (HU),Min (HU),Max (HU)'), ...rest].join('\n');
 }
 
 export async function copyMeasurements(): Promise<void> {
   const s = get();
   const names = new Map(s.segments.map((x) => [x.index, x.name]));
   const rows = s.segments.map((x) => s.stats[x.index]).filter((x): x is SegmentStats => !!x);
-  const ok = await platform.copyText(statsCsv(rows, (label) => names.get(label) ?? `Segment ${label}`));
+  const csv = statsCsv(rows, (label) => names.get(label) ?? `Segment ${label}`);
+  const ok = await platform.copyText(effectiveCt(s) ? inHu(csv) : csv);
   toast(ok ? 'success' : 'error', ok ? 'Measurements copied' : "Couldn't copy. Allow clipboard access and try again.");
 }
 
@@ -2005,12 +2296,18 @@ function limitHint(): void {
   toast('info', inside ? `Nothing was painted: Paint over is set to Only ${inside.name}.` : 'Nothing was painted: Paint over is set to Empty only.');
 }
 
-// Painting inside a segment needs that segment, and it cannot be the one being painted.
-useStore.subscribe((now, before) => {
-  if (typeof now.paintOver !== 'number' || (now.segments === before.segments && now.activeSegment === before.activeSegment)) return;
-  if (cleanPaintOver(now.paintOver, now.segments, now.activeSegment) === now.paintOver) return;
+/** Painting inside a segment needs that segment, and it cannot be the one being painted: otherwise Paint over goes back to Everything. */
+function checkPaintOver(): void {
+  const s = get();
+  if (typeof s.paintOver !== 'number' || cleanPaintOver(s.paintOver, s.segments, s.activeSegment) === s.paintOver) return;
   set({ paintOver: 'all' });
   toast('info', 'Paint over is back to Everything.');
+}
+
+// While a case opens its rows come and go; `openCase` checks once they are in place.
+useStore.subscribe((now, before) => {
+  if (casesOpening > 0 || (now.segments === before.segments && now.activeSegment === before.activeSegment)) return;
+  checkPaintOver();
 });
 
 export function setOpacity(opacity: number): void {
@@ -2032,13 +2329,40 @@ export function setShow3dImage(show: boolean): void {
 
 type MaskFormat = 'nii.gz' | 'nii' | 'mha' | 'nrrd' | 'dcm';
 
+/**
+ * The endings a mask is written under: the format written, and the ending suggested for it.
+ * A header ending (.mhd, .nhdr) gets its format's single file, which opens under either name.
+ */
+const MASK_ENDINGS: [ending: string, format: MaskFormat, suggested: string][] = [
+  ['.nii.gz', 'nii.gz', '.nii.gz'],
+  ['.nii', 'nii', '.nii'],
+  ['.mha', 'mha', '.mha'],
+  ['.mhd', 'mha', '.mha'],
+  ['.nrrd', 'nrrd', '.nrrd'],
+  ['.nhdr', 'nrrd', '.nrrd'],
+  ['.dcm', 'dcm', '.dcm'],
+];
+
+const maskEnding = (name: string) => MASK_ENDINGS.find(([ending]) => name.toLowerCase().endsWith(ending));
+
 function formatOf(name: string): MaskFormat {
-  const n = name.toLowerCase();
-  if (n.endsWith('.nii')) return 'nii';
-  if (n.endsWith('.mha')) return 'mha';
-  if (n.endsWith('.nrrd')) return 'nrrd';
-  if (n.endsWith('.dcm')) return 'dcm';
-  return 'nii.gz';
+  return maskEnding(name)?.[1] ?? 'nii.gz';
+}
+
+/** A mask with its segments' names and colours, to be written as `name`. */
+function maskForSave(vol: VolumeData, segments: SegmentInfo[], name: string): VolumeData {
+  const labels: Record<number, string> = {};
+  const colors: Record<number, [number, number, number]> = {};
+  for (const seg of segments) {
+    labels[seg.index] = seg.name;
+    colors[seg.index] = hexToRgb(seg.color);
+  }
+  return { ...vol, name, labels, colors };
+}
+
+/** Like `writeMask`; gzip is packed off the main thread. The mask itself is only read. */
+async function encodeMask(vol: VolumeData, format: MaskFormat): Promise<Uint8Array> {
+  return format === 'nii.gz' ? gzipAsync(writeVolume(vol, 'nii'), 4) : writeMask(vol, format);
 }
 
 export function defaultMaskName(): string {
@@ -2047,7 +2371,8 @@ export function defaultMaskName(): string {
 
 /** The file name a mask is saved under: its own when it has one in a format the app writes. */
 function fileNameFor(name: string | null): string {
-  if (name && /\.(nii|nii\.gz|mha|nrrd|dcm)$/i.test(name)) return name;
+  const ending = name ? maskEnding(name) : undefined;
+  if (name && ending) return ending[0] === ending[2] ? name : name.slice(0, name.length - ending[0].length) + ending[2];
   return `${baseName(name ?? get().image?.name ?? 'mask')}${name ? '' : '_mask'}.nii.gz`;
 }
 
@@ -2064,14 +2389,8 @@ export async function saveMaskById(id: string): Promise<boolean> {
     return !get().dirty;
   }
   try {
-    const labels: Record<number, string> = {};
-    const colors: Record<number, [number, number, number]> = {};
-    for (const seg of entry.segments) {
-      labels[seg.index] = seg.name;
-      colors[seg.index] = hexToRgb(seg.color);
-    }
     const saved = await platform.saveBytes(fileNameFor(entry.name), (name) =>
-      writeMask({ ...entry.vol, name, labels, colors }, formatOf(name), { source: image?.dicom }),
+      writeMask(maskForSave(entry.vol, entry.segments, name), formatOf(name), { source: image?.dicom }),
     );
     if (!saved) return false;
     Object.assign(entry, { dirty: false, name: saved, path: platform.lastSavedPath() ?? undefined });
@@ -2094,15 +2413,10 @@ export async function saveMask(): Promise<void> {
   flushEdits();
   const suggested = defaultMaskName();
   try {
-    const labels: Record<number, string> = {};
-    const colors: Record<number, [number, number, number]> = {};
-    for (const seg of get().segments) {
-      labels[seg.index] = seg.name;
-      colors[seg.index] = hexToRgb(seg.color);
-    }
+    const segments = get().segments;
     const saved = await platform.saveBytes(suggested, (name) => {
       // A DICOM SEG refers back to the series the image came from, when there was one.
-      return writeMask({ ...mask!, name, labels, colors }, formatOf(name), { source: image?.dicom });
+      return writeMask(maskForSave(mask!, segments, name), formatOf(name), { source: image?.dicom });
     });
     if (!saved) return;
     set({ dirty: false, maskName: saved });
@@ -2166,7 +2480,8 @@ const PATCH_BYTES = 1 << 20;
 /** A guest of a view-through-host room who cannot reach the host has what is in memory cleared after this long. */
 const HOST_LOST_MS = 15_000;
 const SAVE_OFF = "Saving is off in this room. The mask is kept on the host's computer.";
-const WHOLE_MASK_OFF = "This works on the whole mask, which stays on the host's computer.";
+/** Why a guest of a view-through-host room cannot run an operation on the whole mask; also the tip of such a control. */
+export const WHOLE_MASK_OFF = "This works on the whole mask, which stays on the host's computer.";
 
 /** One edit in a room's order. `none` holds the place of an edit that could not be read. */
 type RoomOp = ({ k: 'patch'; patch: Patch } | { k: 'seg'; op: SegOp } | { k: 'none' }) & {
@@ -2299,6 +2614,8 @@ interface RoomCtx {
   askBucket: TokenBucket;
   pump: ReturnType<typeof setInterval> | null;
   lostTimer: ReturnType<typeof setTimeout> | null;
+  /** My edits the room refused to pass to the host, waiting to be sent again. */
+  resend?: { cids: Set<number>; timer: ReturnType<typeof setTimeout> };
   work: Promise<void>;
 }
 
@@ -2318,7 +2635,6 @@ function patchRoom(patch: Partial<RoomState>): void {
   if (r) set({ room: { ...r, ...patch } });
 }
 
-const sharedSegment = ({ index, name, color, locked }: SegmentInfo) => ({ index, name, color, locked });
 const hostOf = (r: RoomCtx) => r.roster.find((m) => m.role === 'host');
 const hostName = (r: RoomCtx) => {
   const host = hostOf(r);
@@ -2518,6 +2834,7 @@ function teardown(r: RoomCtx, opts: { keep?: boolean; wipe?: boolean } = {}): vo
   r.client.close();
   if (r.pump) clearInterval(r.pump);
   if (r.lostTimer) clearTimeout(r.lostTimer);
+  if (r.resend) clearTimeout(r.resend.timer);
   if (r.sync?.timer) clearTimeout(r.sync.timer);
   for (const s of r.serving.values()) s.cancelled = true;
   r.serving.clear();
@@ -2828,6 +3145,9 @@ function onRoomText(r: RoomCtx, msg: TextMessage): void {
           r.quietMerge = true;
         }
         startSync(r, msg.code === 'replay-ahead' ? 'two' : 'three');
+      } else if ((msg.code === 'busy' || msg.code === 'rate-limited') && (msg.kind === FrameKind.Patch || msg.kind === FrameKind.SegOp) && isGuestView()) {
+        // An edit of mine never reached the host: its connection is behind, or I sent too fast.
+        if (Number.isSafeInteger(msg.cid)) resendLater(r, Number(msg.cid));
       } else if (msg.code === 'busy' && typeof msg.to === 'number') {
         // The receiver's connection is not keeping up with a transfer from here. Stop; they will ask again.
         const serving = r.serving.get(msg.to);
@@ -2838,6 +3158,41 @@ function onRoomText(r: RoomCtx, msg: TextMessage): void {
       }
       break;
   }
+}
+
+/**
+ * Guest of a view-through-host room: after a pause, sends again the edits the room refused, and
+ * of each later edit of mine that got through, the part it wrote over them, so the host ends with
+ * them in the order they were made. Only those parts: what got through may have been painted over
+ * by others since, and the host's mask is the only one, so nothing may be left out of it or undone.
+ */
+function resendLater(r: RoomCtx, cid: number): void {
+  if (r.resend) {
+    r.resend.cids.add(cid);
+    return;
+  }
+  const timer = setTimeout(() => {
+    const cids = r.resend?.cids;
+    r.resend = undefined;
+    if (r !== room || !r.ready || !isGuestView() || !cids) return;
+    for (const op of r.log.takeRefused(cids, partOver)) sendOp(r, op);
+  }, 1000);
+  r.resend = { cids: new Set([cid]), timer };
+}
+
+/** What of my edit `op` lies over the edits `under` that go again before it: the voxels or the segment they share. */
+function partOver(op: RoomOp, under: RoomOp[]): RoomOp | null {
+  if (op.k === 'patch') {
+    const part = patchWithin(op.patch, under.flatMap((u) => (u.k === 'patch' ? [u.patch] : [])));
+    return part ? { k: 'patch', patch: part } : null;
+  }
+  if (op.k !== 'seg') return null;
+  const index = segOpIndex(op.op);
+  return index !== null && under.some((u) => u.k === 'seg' && segOpIndex(u.op) === index) ? { k: 'seg', op: op.op } : null;
+}
+
+function segOpIndex(op: SegOp): number | null {
+  return op.op === 'set' ? op.seg.index : op.op === 'del' ? op.index : null;
 }
 
 function quietCatchUp(r: RoomCtx): void {
@@ -3225,6 +3580,8 @@ function askForSync(r: RoomCtx): void {
 /** Sends the room's mask, and the image when asked, to a member who is joining or coming back. */
 async function serveSync(r: RoomCtx, to: number, meta: Meta): Promise<void> {
   const rid = meta.rid;
+  // Every answer carries the number back: only one `randomId` could make, or an answer could be made too large to send.
+  if (!Number.isSafeInteger(rid) || (rid as number) < 0) return;
   if (meta.t === 'ack') {
     // The receiver says how much has arrived.
     const s = r.serving.get(to);
@@ -3495,12 +3852,17 @@ function hostTakesGuestEdit(r: RoomCtx, h: FrameHeader, meta: Meta | null, body:
   // The same edit sent again by the room server, or one that reaches outside the mask.
   if (op.sig && !r.guard.fresh(...op.sig)) return;
   if (op.k === 'patch' && !patchFits(op.patch, mask.data.length)) return;
-  if (op.k === 'patch') applyRemotePatch(op.patch);
-  else {
+  const origin = { o: [h.from, h.seq] };
+  if (op.k === 'seg') {
     applyRemoteSeg(r, op.op, true);
     emit('edit');
+    return sendOp(r, op, origin);
   }
-  sendOp(r, op, { o: [h.from, h.seq] });
+  applyRemotePatch(op.patch);
+  // In parts no larger than my own edits, as a frame larger than the guest's would not reach the room.
+  // The last part settles the guest's edit: only then has all of it been passed on.
+  const parts = splitPatch(op.patch, PATCH_BYTES);
+  parts.forEach((part, i) => sendOp(r, { k: 'patch', patch: part }, i === parts.length - 1 ? origin : {}));
 }
 
 /** Guest: ask the host what the room looks like. Until the answer comes there is nothing to show. */

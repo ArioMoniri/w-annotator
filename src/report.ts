@@ -436,8 +436,3 @@ export function composeReport(kind: ReportKind, fields: ReportFields): Report {
   const text = [`W Annotator report. Paste it into a new issue at ${NEW_ISSUE_URL}`, title, ...sections.filter(Boolean)].join('\n\n');
   return { url: toUrl(params), details, text };
 }
-
-/** The link that opens GitHub's new-issue form with the report filled in. */
-export function buildIssueUrl(kind: ReportKind, fields: ReportFields): string {
-  return composeReport(kind, fields).url;
-}

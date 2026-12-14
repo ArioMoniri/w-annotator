@@ -66,11 +66,7 @@ export function paneRects(layout: LayoutId, width: number, height: number): Rect
   }
 }
 
-/** Shows `view` in pane `pane`. The view that was there takes the place `view` came from, so none is shown twice. */
-export function assignView(order: ViewOrder, pane: number, view: ViewId): ViewId[] {
-  return swapViews(order, order[pane], view);
-}
-
+/** Swaps views `a` and `b`. Showing a view in a pane swaps it with the view that was there, so none is shown twice. */
 export function swapViews(order: ViewOrder, a: ViewId, b: ViewId): ViewId[] {
   return order.map((v) => (v === a ? b : v === b ? a : v));
 }

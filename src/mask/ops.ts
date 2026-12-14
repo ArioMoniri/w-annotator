@@ -561,71 +561,6 @@ export function fillHoles(mask: Uint8Array, dims: Dims, label: number): number {
   return paintRuns(mask, dims, box, runs, (root) => open[root] === 0, 0, label);
 }
 
-/** Fills holes on each slice along `axis` on its own: areas the segment encloses within that slice. */
-export function fillHolesPerSlice(mask: Uint8Array, dims: Dims, label: number, axis: 0 | 1 | 2): number {
-  if (!validLabel(label)) return 0;
-  const bounds = boundsOf(mask, dims, label);
-  if (!bounds) return 0;
-  const box = pad(bounds, dims, 1, 1, 1);
-  const lo = [box.x0, box.y0, box.z0];
-  const hi = [box.x1, box.y1, box.z1];
-  const [u, v] = axis === 0 ? [1, 2] : axis === 1 ? [0, 2] : [0, 1];
-  const stride = [1, dims[0], dims[0] * dims[1]];
-  const w = hi[u] - lo[u] + 1;
-  const h = hi[v] - lo[v] + 1;
-  // 0 not the segment, 1 the segment, 2 reached from the edge of the slice.
-  const plane = new Uint8Array(w * h);
-  const stack = new Int32Array(w * h);
-  let changed = 0;
-  // The margin slices cannot hold the label, so only the label's own slices are looked at.
-  const bLo = [bounds.x0, bounds.y0, bounds.z0][axis];
-  const bHi = [bounds.x1, bounds.y1, bounds.z1][axis];
-  for (let s = bLo; s <= bHi; s++) {
-    const origin = lo[u] * stride[u] + lo[v] * stride[v] + s * stride[axis];
-    let any = false;
-    for (let b = 0; b < h; b++) {
-      for (let a = 0, o = origin + b * stride[v]; a < w; a++, o += stride[u]) {
-        const on = mask[o] === label ? 1 : 0;
-        plane[a + b * w] = on;
-        if (on) any = true;
-      }
-    }
-    if (!any) continue;
-    let top = 0;
-    const seed = (p: number) => {
-      if (plane[p] === 0) {
-        plane[p] = 2;
-        stack[top++] = p;
-      }
-    };
-    for (let a = 0; a < w; a++) {
-      seed(a);
-      seed(a + (h - 1) * w);
-    }
-    for (let b = 0; b < h; b++) {
-      seed(b * w);
-      seed(w - 1 + b * w);
-    }
-    while (top > 0) {
-      const p = stack[--top];
-      const a = p % w;
-      if (a > 0) seed(p - 1);
-      if (a < w - 1) seed(p + 1);
-      if (p >= w) seed(p - w);
-      if (p < w * (h - 1)) seed(p + w);
-    }
-    for (let b = 0; b < h; b++) {
-      for (let a = 0, o = origin + b * stride[v]; a < w; a++, o += stride[u]) {
-        if (plane[a + b * w] === 0 && mask[o] === 0) {
-          mask[o] = label;
-          changed++;
-        }
-      }
-    }
-  }
-  return changed;
-}
-
 /* ───────────────────────── combining ───────────────────────── */
 
 export type CombineOp = 'union' | 'subtract' | 'intersect';
@@ -644,6 +579,37 @@ export function combine(mask: Uint8Array, target: number, other: number, op: Com
   for (let i = 0; i < mask.length; i++) {
     if (mask[i] === from) {
       mask[i] = to;
+      changed++;
+    }
+  }
+  return changed;
+}
+
+/**
+ * Gives every voxel of segment `from` the value `to`, and touches nothing
+ * else. Values outside 1..255 are refused, leaving the mask unchanged.
+ */
+export function relabel(mask: Uint8Array, from: number, to: number): number {
+  if (!validLabel(from) || !validLabel(to) || from === to) return 0;
+  let changed = 0;
+  for (let i = 0; i < mask.length; i++) {
+    if (mask[i] === from) {
+      mask[i] = to;
+      changed++;
+    }
+  }
+  return changed;
+}
+
+/** Empties every segment except the locked ones, which keep their voxels. */
+export function eraseAll(mask: Uint8Array, lockedValues: Iterable<number>): number {
+  const keep = new Uint8Array(256);
+  for (const v of lockedValues) if (validLabel(v)) keep[v] = 1;
+  let changed = 0;
+  for (let i = 0; i < mask.length; i++) {
+    const v = mask[i];
+    if (v !== 0 && !keep[v]) {
+      mask[i] = 0;
       changed++;
     }
   }

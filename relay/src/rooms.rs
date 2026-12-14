@@ -651,8 +651,13 @@ enum Route {
     Refuse(&'static str),
 }
 
+/// The most a slice request may be, header included. Real ones are a few
+/// hundred bytes of sealed JSON; anything larger only fills the host's queue.
+const MAX_SLICE_REQUEST_BYTES: usize = 4 * 1024;
+
 /// The permission matrix for binary frames, the part the relay can enforce.
-fn decide(room: RoomType, role: Role, kind: Kind, to: u32, host: u32) -> Route {
+/// `len` is the whole frame, header included.
+fn decide(room: RoomType, role: Role, kind: Kind, to: u32, host: u32, len: usize) -> Route {
     let targeted = |to: u32| {
         if to == 0 {
             Route::Refuse("needs-recipient")
@@ -684,8 +689,10 @@ fn decide(room: RoomType, role: Role, kind: Kind, to: u32, host: u32) -> Route {
         RoomType::HostView => match kind {
             Kind::Patch | Kind::SegOp if can_edit => Route::To(host),
             Kind::Patch | Kind::SegOp => Route::Refuse("forbidden"),
-            Kind::Presence | Kind::SliceRequest | Kind::Key => Route::To(host),
-            Kind::Slice => Route::Refuse("forbidden"),
+            Kind::SliceRequest if len > MAX_SLICE_REQUEST_BYTES => Route::Refuse("too-large"),
+            Kind::Presence | Kind::SliceRequest => Route::To(host),
+            // Only the host hands out keys; a guest's would only fill the host's queue.
+            Kind::Key | Kind::Slice => Route::Refuse("forbidden"),
             Kind::SyncSlab | Kind::ImageSlab | Kind::SyncRequest => Route::Refuse("forbidden"),
         },
     }
@@ -734,7 +741,7 @@ pub(crate) fn frame(shared: &Shared, room_id: &str, me: u32, conn_id: u64, data:
         return refuse(room, "rate-limited");
     }
 
-    let route = decide(room.kind, role, kind, header.to, room.host);
+    let route = decide(room.kind, role, kind, header.to, room.host, data.len());
     let mut out = header;
     out.from = me;
     let stamped = |out: &Header, data: Bytes| {
@@ -787,9 +794,13 @@ pub(crate) fn frame(shared: &Shared, room_id: &str, me: u32, conn_id: u64, data:
                     conn.send_droppable(Message::Binary(stamped(&out, data)));
                 }
                 // One member must not be able to fill another's queue and get
-                // them closed as too slow: past half, file frames are refused
-                // and the sender is told to wait.
-                Some(conn) if kind.is_file() && conn.busy() => {
+                // them closed as too slow: past half, file frames, and a guest's
+                // edits for the host, are refused and the sender is told to wait.
+                // Edits are never dropped without a word.
+                Some(conn)
+                    if (kind.is_file() || matches!(kind, Kind::Patch | Kind::SegOp))
+                        && conn.busy() =>
+                {
                     let mut msg = error("busy", None);
                     msg["kind"] = json!(header.kind);
                     msg["cid"] = json!(header.seq);
@@ -1158,11 +1169,11 @@ mod tests {
     const HOST: u32 = 1;
 
     fn shared(role: Role, kind: Kind, to: u32) -> Route {
-        decide(RoomType::Shared, role, kind, to, HOST)
+        decide(RoomType::Shared, role, kind, to, HOST, 64)
     }
 
     fn host_view(role: Role, kind: Kind, to: u32) -> Route {
-        decide(RoomType::HostView, role, kind, to, HOST)
+        decide(RoomType::HostView, role, kind, to, HOST, 64)
     }
 
     #[test]
@@ -1222,7 +1233,10 @@ mod tests {
                 host_view(Role::Viewer, Kind::SliceRequest, to),
                 Route::To(HOST)
             );
-            assert_eq!(host_view(Role::Editor, Kind::Key, to), Route::To(HOST));
+            // Only the host sends keys.
+            for role in [Role::Editor, Role::Viewer] {
+                assert_eq!(host_view(role, Kind::Key, to), Route::Refuse("forbidden"));
+            }
         }
         assert_eq!(
             host_view(Role::Viewer, Kind::Patch, 0),
@@ -1238,6 +1252,15 @@ mod tests {
                 assert!(kind.is_file());
                 assert_eq!(host_view(role, kind, 5), Route::Refuse("forbidden"));
             }
+        }
+    }
+
+    #[test]
+    fn a_guest_slice_request_is_capped_in_size() {
+        for role in [Role::Editor, Role::Viewer] {
+            let at = |len| decide(RoomType::HostView, role, Kind::SliceRequest, 0, HOST, len);
+            assert_eq!(at(MAX_SLICE_REQUEST_BYTES), Route::To(HOST));
+            assert_eq!(at(MAX_SLICE_REQUEST_BYTES + 1), Route::Refuse("too-large"));
         }
     }
 

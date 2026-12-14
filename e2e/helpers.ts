@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 /** Loads a small synthetic CT-like image and a two-label mask through the app's normal open path. */
 /**
@@ -109,6 +109,15 @@ export async function copiedText(page: Page): Promise<() => Promise<string>> {
   await page.addInitScript(record);
   await page.evaluate(record);
   return () => page.evaluate(() => (window as unknown as { __copied?: string }).__copied ?? '');
+}
+
+/** Opens the `…` menu of the mask being edited, in Files, and returns it. */
+export async function maskMenu(page: Page): Promise<Locator> {
+  const row = page.locator('.filerow[data-kind="mask"][data-active="true"]');
+  // The row's buttons show on hover.
+  await row.hover();
+  await row.getByRole('button', { name: /^More for / }).click();
+  return page.getByRole('menu');
 }
 
 /** Centres of the two segments in the phantom, as voxel indices. */

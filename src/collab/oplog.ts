@@ -43,6 +43,29 @@ export class OpLog<Op> {
     for (const w of this.waiting) this.hooks.reapply(w.op);
   }
 
+  /**
+   * The room refused my edits `refused` without passing them on. Takes them out of the waiting
+   * list and returns, oldest first, what to send again under new ids: each refused edit, and after
+   * it, for each later edit of mine, what `over` gives of it given the refused ones before it (the
+   * part it wrote over them), so that it stays on top. The later edits got through: they stay
+   * waiting and are not sent whole again, as others may have painted over them since.
+   */
+  takeRefused(refused: ReadonlySet<number>, over: (op: Op, under: Op[]) => Op | null): Op[] {
+    const out: Op[] = [];
+    const under: Op[] = [];
+    this.waiting = this.waiting.filter((w) => {
+      if (refused.has(w.cid)) {
+        under.push(w.op);
+        out.push(w.op);
+        return false;
+      }
+      const part = under.length > 0 ? over(w.op, under) : null;
+      if (part) out.push(part);
+      return true;
+    });
+    return out;
+  }
+
   /** Records an edit I just made and returns the id to send it under. */
   local(op: Op): number {
     const cid = this.nextCid++;

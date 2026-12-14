@@ -142,6 +142,58 @@ export function windowSetFor(image: { ct: boolean; grey?: boolean }, asked: Wind
   return asked ?? (image.ct ? 'ct' : 'mr');
 }
 
+/**
+ * A guess, from the smallest and largest value alone, that an image is CT in Hounsfield
+ * units: air at -500 or below and something denser than 300. Nothing else is known, so the
+ * guess can be wrong; the list the user chose (`isCt`) wins over it.
+ */
+export function looksLikeCt(range: readonly [number, number]): boolean {
+  return range[0] <= -500 && range[1] > 300;
+}
+
+/** Whether CT rules apply to an image: the list the user chose, or else the guess. */
+export function isCt(image: { ct: boolean; grey?: boolean }, asked: WindowSet | null): boolean {
+  return windowSetFor(image, asked) === 'ct';
+}
+
+/** The threshold range a CT opens with, in HU: fat and fluid out, gland, lesions and enhancing veins in. */
+export const CT_THRESHOLD: readonly [number, number] = [-20, 250];
+
+/** The window a CT opens with: soft tissue, W 400 L 40. */
+const CT_WINDOW: Voi = { lower: -160, upper: 240 };
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/**
+ * The threshold range an image opens with. `ct` is the modality CT rules follow for each
+ * image (see `isCt`), and `last` is the image before, if any. When both are CT the range is
+ * kept, inside this image's values. Otherwise a CT starts at -20 to 250 HU, inside its values,
+ * and any other image at the middle of its auto window up to its top value.
+ */
+export function startThreshold(
+  image: { ct: boolean; range: readonly [number, number]; auto: Voi },
+  last: { ct: boolean; threshold: readonly [number, number] } | null,
+): [number, number] {
+  const [lo, hi] = image.range;
+  if (image.ct) {
+    const from = last?.ct ? last.threshold : CT_THRESHOLD;
+    const a = clamp(Math.min(from[0], from[1]), lo, hi);
+    const b = clamp(Math.max(from[0], from[1]), lo, hi);
+    return [a, b];
+  }
+  return [Math.round((image.auto.lower + image.auto.upper) / 2), Math.round(hi)];
+}
+
+/**
+ * The window an image opens with. When this image and the last are both CT, the last window
+ * is kept. Otherwise a CT opens on soft tissue and any other image on its auto window.
+ * Display only: no voxel changes.
+ */
+export function startWindow(image: { ct: boolean; auto: Voi }, last: { ct: boolean; voi: Voi } | null): Voi {
+  if (!image.ct) return image.auto;
+  return last?.ct ? { ...last.voi } : { ...CT_WINDOW };
+}
+
 /** The three MR windows, each worked out from the image's own values. */
 export interface MrWindows {
   /** Shown as "Mid range": the brightest tenth is clipped. */
@@ -221,6 +273,19 @@ export function percentileWindow(values: ArrayLike<number>, lo = 0.01, hi = 0.99
   const sorted = sortedValues(values);
   if (sorted.length === 0) return null;
   return span(quantile(sorted, lo), quantile(sorted, hi));
+}
+
+/** Fewer values than this under a box are too few to set a threshold range from. */
+export const RANGE_MIN_SAMPLES = 20;
+
+/**
+ * A threshold range from the values under a box: the 5th to the 95th percentile, so the
+ * edge of the box and a stray voxel do not widen it. Null when fewer than 20 values are numbers.
+ */
+export function percentileRange(values: ArrayLike<number>): [number, number] | null {
+  const sorted = sortedValues(values);
+  if (sorted.length < RANGE_MIN_SAMPLES) return null;
+  return [quantile(sorted, 0.05), quantile(sorted, 0.95)];
 }
 
 /** Values this near the bottom of the image, as a share of its 0.5 to 99.5 percentile span, are background. */

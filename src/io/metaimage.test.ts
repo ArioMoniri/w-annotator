@@ -42,6 +42,14 @@ describe('MetaImage .mha', () => {
     expect(Array.from(v.data)).toEqual(ramp(12));
   });
 
+  it('unpacks compressed data into a buffer of the image size, however much the data would unpack to', () => {
+    // A few kilobytes that would unpack to 16 MB, behind a header for a 12-voxel image.
+    const bomb = zlibSync(concat(encode(ramp(12), 'int16'), new Uint8Array(16 << 20)), { level: 9 });
+    const v = read('a.mha', mha([...BASIC, 'CompressedData = True'], bomb));
+    expect(Array.from(v.data)).toEqual(ramp(12));
+    expect(v.data.buffer.byteLength).toBe(24);
+  });
+
   it('accepts the alternative key names', () => {
     const v = read(
       'a.mha',

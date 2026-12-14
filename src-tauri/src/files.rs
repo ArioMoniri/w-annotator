@@ -3,6 +3,13 @@
 //! The web side never gets free access to the disk. A path becomes usable only
 //! after the user chose it: in an open or save dialog shown by this app, or by
 //! opening a file with the app from the system ("Open with", command line).
+//!
+//! Only a path picked in a save dialog, or a file directly inside a folder
+//! picked to save into, can be written. A file handed over by the system
+//! (dropped, "Open with", command line) is only read, even when it sits in a
+//! folder picked to save into; it is written only if the user picks exactly
+//! that path in a save dialog. Files in a picked or dropped folder are only
+//! read, unless they also sit directly inside a folder picked to save into.
 
 use std::collections::HashSet;
 use std::fs;
@@ -33,9 +40,12 @@ pub struct Given {
 
 #[derive(Default)]
 struct Inner {
-    /// Files the user picked: readable and writable.
-    files: HashSet<PathBuf>,
-    /// Folders the user picked: everything inside is readable.
+    /// Files dropped on the window or opened with the app: readable. Written
+    /// only if also picked in a save dialog, never through an output folder.
+    given: HashSet<PathBuf>,
+    /// Paths picked in a save dialog: readable and writable.
+    save_targets: HashSet<PathBuf>,
+    /// Folders the user picked or dropped: everything inside is readable.
     dirs: HashSet<PathBuf>,
     /// Folders the user picked to save into: files directly inside are readable and writable.
     out_dirs: HashSet<PathBuf>,
@@ -66,10 +76,18 @@ fn resolve(path: &Path) -> io::Result<PathBuf> {
 }
 
 impl Allowed {
-    /// Records a file the user picked. Returns the path to hand to the web side.
-    pub fn allow_file(&self, path: &Path) -> io::Result<PathBuf> {
+    /// Records a path picked in a save dialog: it becomes readable and
+    /// writable. Returns the path to hand to the web side.
+    pub fn allow_save_target(&self, path: &Path) -> io::Result<PathBuf> {
         let full = resolve(path)?;
-        self.0.lock().unwrap().files.insert(full.clone());
+        self.0.lock().unwrap().save_targets.insert(full.clone());
+        Ok(full)
+    }
+
+    /// Records a file the system handed over: it becomes readable, not writable.
+    fn allow_given_file(&self, path: &Path) -> io::Result<PathBuf> {
+        let full = resolve(path)?;
+        self.0.lock().unwrap().given.insert(full.clone());
         Ok(full)
     }
 
@@ -125,7 +143,7 @@ impl Allowed {
     }
 
     /// Records paths the system handed over: files dropped on the window, opened
-    /// with the app, or named on the command line. Files become readable and
+    /// with the app, or named on the command line. Files become readable, not
     /// writable; a folder becomes readable and is replaced by the files inside
     /// it. Paths that do not exist are skipped. Nothing past `max_bytes` in
     /// total is taken.
@@ -142,7 +160,7 @@ impl Allowed {
                         continue;
                     }
                 },
-                Ok(meta) if meta.is_file() => match self.allow_file(path) {
+                Ok(meta) if meta.is_file() => match self.allow_given_file(path) {
                     Ok(file) => vec![file],
                     Err(_) => continue,
                 },
@@ -165,31 +183,43 @@ impl Allowed {
         given
     }
 
-    /// A file may be read if the user picked it, if it sits next to a picked
-    /// file (a `.mhd` header points at a `.raw` beside it), or if it is inside
-    /// a picked folder.
+    /// A file may be read if it was opened (given, or inside a picked or
+    /// dropped folder), picked as a save target, or sits directly inside a
+    /// folder picked to save into. Nothing beside them: a `.mhd` header finds
+    /// its data file among the files it was opened with.
     pub fn check_read(&self, path: &Path) -> io::Result<PathBuf> {
         let full = resolve(path)?;
         let inner = self.0.lock().unwrap();
-        let ok = inner.files.contains(&full)
-            || inner.dirs.iter().any(|dir| full.starts_with(dir))
-            || in_out_dir(&inner, &full)
-            || full
-                .parent()
-                .is_some_and(|dir| inner.files.iter().any(|f| f.parent() == Some(dir)));
-        if ok {
+        if opened(&inner, &full) || inner.save_targets.contains(&full) || in_out_dir(&inner, &full)
+        {
             Ok(full)
         } else {
             Err(denied())
         }
     }
 
-    /// A file may be written only if the user picked exactly that file, or it
-    /// sits directly inside a folder the user picked to save into.
+    /// An image the user opened in this run: given, or inside a picked or
+    /// dropped folder. Only such a path is remembered with a recovery copy,
+    /// never a place to save into.
+    pub fn check_opened(&self, path: &Path) -> io::Result<PathBuf> {
+        let full = resolve(path)?;
+        if opened(&self.0.lock().unwrap(), &full) {
+            Ok(full)
+        } else {
+            Err(denied())
+        }
+    }
+
+    /// A file may be written only if the user picked exactly that path in a
+    /// save dialog, or it sits directly inside a folder picked to save into
+    /// and is not a file the system handed over (dropped, "Open with",
+    /// command line): an output folder never overwrites a file the user opened.
     pub fn check_write(&self, path: &Path) -> io::Result<PathBuf> {
         let full = resolve(path)?;
         let inner = self.0.lock().unwrap();
-        if inner.files.contains(&full) || in_out_dir(&inner, &full) {
+        if inner.save_targets.contains(&full)
+            || (in_out_dir(&inner, &full) && !inner.given.contains(&full))
+        {
             Ok(full)
         } else {
             Err(denied())
@@ -209,6 +239,11 @@ fn visible_files(dir: &Path) -> io::Result<Vec<String>> {
     }
     names.sort();
     Ok(names)
+}
+
+/// Given by the system, or inside a folder picked or dropped.
+fn opened(inner: &Inner, full: &Path) -> bool {
+    inner.given.contains(full) || inner.dirs.iter().any(|dir| full.starts_with(dir))
 }
 
 /// Directly inside a folder picked to save into, and not hidden.
@@ -362,22 +397,23 @@ mod tests {
     }
 
     #[test]
-    fn a_picked_file_can_be_read_and_written_and_its_neighbours_only_read() {
+    fn a_save_target_can_be_read_and_written_and_its_neighbours_cannot() {
         let tmp = TempDir::new("file");
-        let header = tmp.0.join("scan.mhd");
-        let raw = tmp.0.join("scan.raw");
-        fs::write(&header, b"h").unwrap();
-        fs::write(&raw, b"r").unwrap();
+        let mask = tmp.0.join("mask.mha");
+        let other = tmp.0.join("other patient.mha");
+        fs::write(&mask, b"m").unwrap();
+        fs::write(&other, b"o").unwrap();
         fs::create_dir(tmp.0.join("sub")).unwrap();
         let nested = tmp.0.join("sub").join("other.nii");
         fs::write(&nested, b"n").unwrap();
 
         let allowed = Allowed::default();
-        allowed.allow_file(&header).unwrap();
-        assert!(allowed.check_read(&header).is_ok());
-        assert!(allowed.check_write(&header).is_ok());
-        assert!(allowed.check_read(&raw).is_ok());
-        assert!(allowed.check_write(&raw).is_err());
+        allowed.allow_save_target(&mask).unwrap();
+        assert!(allowed.check_read(&mask).is_ok());
+        assert!(allowed.check_write(&mask).is_ok());
+        // Saving into a folder does not open up the rest of it.
+        assert!(allowed.check_read(&other).is_err());
+        assert!(allowed.check_write(&other).is_err());
         assert!(allowed.check_read(&nested).is_err());
         // Dot segments do not get around the check.
         let sneaky = tmp.0.join("sub").join("..").join("sub").join("other.nii");
@@ -389,7 +425,7 @@ mod tests {
         let tmp = TempDir::new("save");
         let target = tmp.0.join("mask.nii.gz");
         let allowed = Allowed::default();
-        let full = allowed.allow_file(&target).unwrap();
+        let full = allowed.allow_save_target(&target).unwrap();
         let checked = allowed.check_write(&target).unwrap();
         assert_eq!(full, checked);
         write_atomic(&checked, b"first").unwrap();
@@ -441,6 +477,23 @@ mod tests {
         assert!(allowed.check_read(&new).is_ok());
         write_atomic(&allowed.check_write(&new).unwrap(), b"new").unwrap();
         assert_eq!(fs::read(&new).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_file_the_user_opened_is_never_written_even_inside_an_output_folder() {
+        let tmp = TempDir::new("out-given");
+        let out = tmp.0.join("out");
+        fs::create_dir(&out).unwrap();
+        let opened = out.join("p1_0001.mha");
+        fs::write(&opened, b"scan").unwrap();
+
+        let allowed = Allowed::default();
+        allowed.allow_given(std::slice::from_ref(&opened), MAX_GIVEN_BYTES);
+        allowed.allow_out_dir(&out).unwrap();
+        assert!(allowed.check_read(&opened).is_ok());
+        assert!(allowed.check_write(&opened).is_err());
+        // Its neighbours in the output folder can still be saved.
+        assert!(allowed.check_write(&out.join("p1_0002.mha")).is_ok());
     }
 
     #[test]
@@ -599,6 +652,60 @@ mod tests {
         assert!(allowed.check_read(&slice).is_ok());
         // Nothing else became readable.
         assert!(allowed.check_read(&untouched).is_err());
+    }
+
+    #[test]
+    fn given_files_are_read_only_and_open_nothing_beside_them() {
+        let tmp = TempDir::new("given-ro");
+        let header = tmp.0.join("ct.mhd");
+        let raw = tmp.0.join("ct.raw");
+        fs::write(&header, b"h").unwrap();
+        fs::write(&raw, b"r").unwrap();
+        fs::create_dir(tmp.0.join("series")).unwrap();
+        let slice = tmp.0.join("series").join("1.dcm");
+        fs::write(&slice, b"s").unwrap();
+
+        let allowed = Allowed::default();
+        allowed.allow_given(&[header.clone(), tmp.0.join("series")], MAX_GIVEN_BYTES);
+        assert!(allowed.check_read(&header).is_ok());
+        assert!(allowed.check_read(&slice).is_ok());
+        // The scans the user opened are not writable.
+        assert!(allowed.check_write(&header).is_err());
+        assert!(allowed.check_write(&slice).is_err());
+        // Only what was given: not a file beside it.
+        assert!(allowed.check_read(&raw).is_err());
+    }
+
+    #[test]
+    fn recovery_remembers_only_images_the_user_opened() {
+        let tmp = TempDir::new("opened");
+        let image = tmp.0.join("ct.mha");
+        fs::write(&image, b"i").unwrap();
+        fs::create_dir(tmp.0.join("series")).unwrap();
+        let slice = tmp.0.join("series").join("1.dcm");
+        fs::write(&slice, b"s").unwrap();
+        fs::create_dir(tmp.0.join("ds")).unwrap();
+        let case = tmp.0.join("ds").join("p1_0001.mha");
+        fs::write(&case, b"c").unwrap();
+        let out = tmp.0.join("out");
+        fs::create_dir(&out).unwrap();
+        let mask = tmp.0.join("mask.mha");
+        let untouched = tmp.0.join("untouched.mha");
+        fs::write(&untouched, b"u").unwrap();
+
+        let allowed = Allowed::default();
+        allowed.allow_given(&[image.clone(), tmp.0.join("series")], MAX_GIVEN_BYTES);
+        allowed.allow_dir(&tmp.0.join("ds")).unwrap();
+        allowed.allow_out_dir(&out).unwrap();
+        allowed.allow_save_target(&mask).unwrap();
+        // A dropped file, a file in a dropped folder and one in a picked folder.
+        assert_eq!(allowed.check_opened(&image).unwrap(), image);
+        assert_eq!(allowed.check_opened(&slice).unwrap(), slice);
+        assert_eq!(allowed.check_opened(&case).unwrap(), case);
+        // Places to save into are not images, and nothing else is.
+        assert!(allowed.check_opened(&mask).is_err());
+        assert!(allowed.check_opened(&out.join("p1_0001.mha")).is_err());
+        assert!(allowed.check_opened(&untouched).is_err());
     }
 
     #[test]

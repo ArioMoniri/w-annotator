@@ -1,12 +1,13 @@
 import { ChevronDown, ChevronRight, Ellipsis, Eye, EyeOff, Image as ImageIcon, Layers, Sun, SunDim } from 'lucide-react';
-import { useCallback, useRef, useState } from 'react';
+import { memo, useCallback, useRef, useState } from 'react';
 import { IMAGE_ROW, fileRows, type FileRow } from '../mask/collection';
 import { REVEAL_LABEL, isTauri, revealFile } from '../platform';
 import { MAX_SEQUENCE, SEQUENCE_TYPES } from '../files/sequence';
-import { closeImage, closeMask, saveMaskById, setActiveMask, setImageDimmed, setMaskVisible, setSequence } from '../session';
+import { WHOLE_MASK_OFF, closeImage, closeMask, eraseAllMask, isGuestView, saveMaskById, setActiveMask, setImageDimmed, setMaskVisible, setSequence } from '../session';
 import { set, toast, useStore } from '../state/store';
 import { useDismiss } from './common';
 import { pickScanForMask } from './files';
+import { EMPTY_MASK, anyPainted, eraseAllBlock } from './measures';
 
 async function reveal(path: string): Promise<void> {
   if (!(await revealFile(path))) toast('error', "Couldn't show the file. It may have been moved.");
@@ -26,6 +27,8 @@ function Row({ row }: { row: FileRow }) {
     fn();
   };
   const canReveal = isTauri && !!row.path;
+  // Erase all is for the mask being edited only. The stats are of that mask.
+  const eraseBlock = useStore((s) => eraseAllBlock({ guest: !!s.room && isGuestView(), painted: anyPainted(s.stats) }));
   const eyeLabel = image ? (row.visible ? 'Dim image' : 'Show image at full brightness') : row.visible ? 'Hide' : 'Show';
 
   return (
@@ -101,6 +104,18 @@ function Row({ row }: { row: FileRow }) {
               <button className="item" role="menuitem" onClick={pick(() => void saveMaskById(row.id))}>
                 Save…
               </button>
+              {row.active && (
+                <button
+                  className="item"
+                  role="menuitem"
+                  disabled={eraseBlock !== null}
+                  // A title, not a drawn tip: the menu scrolls, so a tip drawn beside it would be cut off.
+                  title={eraseBlock === 'guest' ? WHOLE_MASK_OFF : eraseBlock === 'empty' ? EMPTY_MASK : undefined}
+                  onClick={pick(() => void eraseAllMask())}
+                >
+                  Erase all…
+                </button>
+              )}
             </>
           )}
           {labels && (
@@ -213,9 +228,10 @@ function SequenceInput({ value, done }: { value: string; done: (text: string | n
 
 /**
  * What is open: the image and every mask on it. One mask is being edited; the
- * others are drawn as outlines so two masks can be compared.
+ * others are drawn as outlines so two masks can be compared. Memoised like the
+ * dataset list: it takes no props and reads the store itself.
  */
-export function FilesSection() {
+export const FilesSection = memo(function FilesSection() {
   const open = useStore((s) => s.filesOpen);
   const image = useStore((s) => s.image);
   const masks = useStore((s) => s.masks);
@@ -247,4 +263,4 @@ export function FilesSection() {
       )}
     </section>
   );
-}
+});

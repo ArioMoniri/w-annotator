@@ -9,6 +9,7 @@ import { applyWindowChoice } from '../windowing';
 import { BRUSH_MAX } from '../mask/brush';
 import { Choice, MOD, NumberField, Slider, useKeyHint } from './common';
 import { TOOLS } from './ToolRail';
+import { RANGE_HINT_TAIL, rangeTip } from './measures';
 
 /** The tightest step of the strip. */
 const COMPACT_MAX = 3;
@@ -102,14 +103,18 @@ function PaintOverField({ list = false }: { list?: boolean }) {
   );
 }
 
-function ThresholdField() {
+/** `Ctrl-drag a box to set the range from it.` (`⌘-drag` on a Mac). */
+const RANGE_HINT = `${MOD}${RANGE_HINT_TAIL}`;
+
+/** The range and its box hint. Where the hint has no room it joins the range's tip, for the pointer and the keyboard. */
+function ThresholdField({ hintAsTip }: { hintAsTip: boolean }) {
   const [lo, hi] = useStore((s) => s.threshold);
   const range = useStore((s) => s.image?.range) ?? [0, 1];
   const span = range[1] - range[0] || 1;
   const step = span > 200 ? 1 : span / 200;
   const set = (a: number, b: number) => setToolOption({ threshold: [Math.min(a, b), Math.max(a, b)] });
   return (
-    <div className="field" data-tip="Paints only where the image value is inside the range." data-tip-side="bottom">
+    <div className={`field${hintAsTip ? ' hinted' : ''}`} data-tip={rangeTip(hintAsTip, MOD)} data-tip-side="bottom">
       <span className="label">Range</span>
       <NumberField label="Lower threshold" wide value={lo} onCommit={(v) => set(v, hi)} />
       <div
@@ -286,9 +291,13 @@ export function OptionsStrip() {
     case 'threshold':
       body = (
         <>
-          <ThresholdField />
+          <ThresholdField hintAsTip={compact >= 1} />
           <SizeField />
           <PaintOverField list />
+          {/* Shown whole or not at all: when it does not fit, the strip compacts and it becomes the range's tip. */}
+          <span className="hint" style={{ flex: 'none' }}>
+            {RANGE_HINT}
+          </span>
         </>
       );
       break;

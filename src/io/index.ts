@@ -7,7 +7,7 @@ import { fileKind } from './names';
 import { isNifti, readNifti, writeNifti } from './nifti';
 import { isNrrd, readNrrd, writeNrrd } from './nrrd';
 import type { InputFile, VolumeData } from './types';
-import { IoError, gunzip, isGzip } from './util';
+import { IoError, gunzip, gunzipAsync, isGzip } from './util';
 
 export type { DicomSourceInfo, InputFile, ScalarArray, VolumeData } from './types';
 export type { CodecLoader, FrameDecoder, FrameSpec } from './dicom';
@@ -82,7 +82,11 @@ export interface ReadOptions {
  */
 export async function readVolumeAsync(files: InputFile[], options: ReadOptions = {}): Promise<VolumeData> {
   try {
-    const vol = readOther(files) ?? (await readDicomAsync(files, options.loadCodec ?? loadCodec));
+    // A whole-file gzip NIfTI (or the .img of a .hdr) is unpacked in a worker; the readers take plain bytes too.
+    const plain = await Promise.all(
+      files.map(async (f) => (/\.(nii|img)\.gz$/i.test(f.name) && isGzip(f.bytes) ? { ...f, bytes: await gunzipAsync(f.bytes) } : f)),
+    );
+    const vol = readOther(plain) ?? (await readDicomAsync(plain, options.loadCodec ?? loadCodec));
     if (vol) return vol;
   } catch (e) {
     throw damaged(e);

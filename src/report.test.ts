@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_URL,
-  buildIssueUrl,
   collectDiagnostics,
   composeReport,
   createLogBuffer,
@@ -174,15 +173,15 @@ describe('collectDiagnostics', () => {
   });
 });
 
-describe('buildIssueUrl', () => {
+describe('composeReport link', () => {
   it('fills the bug form', () => {
-    const url = buildIssueUrl('bug', {
+    const url = composeReport('bug', {
       title: 'Fill leaks & spills',
       what: 'Line one\nLine two — 50% of the time?',
       expected: 'No leak #1',
       steps: '1. Open\n2. Fill',
       diagnostics: diag(),
-    });
+    }).url;
     expect(url.startsWith('https://github.com/ArioMoniri/w-annotator/issues/new?template=bug.yml&')).toBe(true);
     const p = params(url);
     expect(p.get('title')).toBe('Bug: Fill leaks & spills');
@@ -200,14 +199,14 @@ describe('buildIssueUrl', () => {
   });
 
   it('percent-encodes every value', () => {
-    const url = buildIssueUrl('bug', { title: 'a&b=c #d', what: 'x y+z\nü' });
+    const url = composeReport('bug', { title: 'a&b=c #d', what: 'x y+z\nü' }).url;
     expect(url).toContain('title=Bug%3A%20a%26b%3Dc%20%23d');
     expect(url).toContain('what=x%20y%2Bz%0A%C3%BC');
     expect(url).not.toMatch(/[\s#]/);
   });
 
   it('fills the feature form', () => {
-    const url = buildIssueUrl('idea', { title: 'Lasso', problem: 'Slow edits', proposal: 'A lasso tool', diagnostics: diag() });
+    const url = composeReport('idea', { title: 'Lasso', problem: 'Slow edits', proposal: 'A lasso tool', diagnostics: diag() }).url;
     const p = params(url);
     expect(p.get('template')).toBe('feature.yml');
     expect(p.get('title')).toBe('Feature: Lasso');
@@ -218,14 +217,14 @@ describe('buildIssueUrl', () => {
   });
 
   it('sends no technical details unless they are given', () => {
-    const p = params(buildIssueUrl('bug', { title: 't', what: 'w' }));
+    const p = params(composeReport('bug', { title: 't', what: 'w' }).url);
     expect([...p.keys()].sort()).toEqual(['template', 'title', 'what']);
-    const idea = params(buildIssueUrl('idea', { title: 't', problem: 'p', proposal: 'q' }));
+    const idea = params(composeReport('idea', { title: 't', problem: 'p', proposal: 'q' }).url);
     expect(idea.get('problem')).toBe('p');
   });
 
   it('leaves out an operating system the form does not list, and empty fields', () => {
-    const p = params(buildIssueUrl('bug', { title: 't', what: 'w', expected: '  ', diagnostics: diag({ os: '', image: null, mask: null, renderer: '', logs: [] }) }));
+    const p = params(composeReport('bug', { title: 't', what: 'w', expected: '  ', diagnostics: diag({ os: '', image: null, mask: null, renderer: '', logs: [] }) }).url);
     expect(p.has('os')).toBe(false);
     expect(p.has('expected')).toBe(false);
     expect(p.has('data')).toBe(false);

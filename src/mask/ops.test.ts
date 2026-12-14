@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   combine,
+  eraseAll,
   fillHoles,
-  fillHolesPerSlice,
   formatVolume,
   formatVoxels,
   grow,
   keepLargestIsland,
+  relabel,
   removeSmallIslands,
   segmentStats,
   shrink,
@@ -236,31 +237,13 @@ describe('fillHoles', () => {
     expect(count()).toBe(124);
   });
 
-  it('fills a ring slice by slice along the chosen axis only', () => {
+  it('leaves a ring open through the slices above and below', () => {
     const dims: Dims = [5, 5, 3];
-    const ring = () => {
-      const v = volume(dims);
-      v.box(1, 1, 1, 3, 3, 1);
-      v.mask[v.at(2, 2, 1)] = 0;
-      return v;
-    };
-    const a = ring();
-    expect(fillHoles(a.mask, dims, 1)).toBe(0);
-    expect(fillHolesPerSlice(a.mask, dims, 1, 0)).toBe(0);
-    expect(fillHolesPerSlice(a.mask, dims, 1, 1)).toBe(0);
-    expect(fillHolesPerSlice(a.mask, dims, 1, 2)).toBe(1);
-    expect(a.mask[a.at(2, 2, 1)]).toBe(1);
-  });
-
-  it('fills per slice across the first axis and keeps other segments', () => {
-    const dims: Dims = [3, 6, 6];
     const { mask, at, box } = volume(dims);
-    box(1, 1, 1, 1, 4, 4);
-    mask[at(1, 2, 2)] = 0;
-    mask[at(1, 3, 2)] = 2;
-    expect(fillHolesPerSlice(mask, dims, 1, 0)).toBe(1);
-    expect(mask[at(1, 2, 2)]).toBe(1);
-    expect(mask[at(1, 3, 2)]).toBe(2);
+    box(1, 1, 1, 3, 3, 1);
+    mask[at(2, 2, 1)] = 0;
+    expect(fillHoles(mask, dims, 1)).toBe(0);
+    expect(mask[at(2, 2, 1)]).toBe(0);
   });
 });
 
@@ -320,6 +303,74 @@ describe('combine', () => {
     expect(combine(mask, 1, 1, 'intersect')).toBe(0);
     expect(combine(mask, 1, 0, 'union')).toBe(0);
     expect(Array.from(mask)).toEqual([1, 2, 0]);
+  });
+});
+
+describe('relabel', () => {
+  it('changes exactly the voxels equal to the old value and returns how many', () => {
+    const dims: Dims = [4, 3, 2];
+    const { mask, at, box, count } = volume(dims);
+    box(0, 0, 0, 3, 2, 1, 2);
+    box(1, 1, 0, 2, 1, 1, 1);
+    mask[at(3, 2, 1)] = 4;
+    mask[at(0, 0, 0)] = 0;
+    const before = Array.from(mask);
+    const twos = count(2);
+    expect(relabel(mask, 2, 3)).toBe(twos);
+    expect(count(2)).toBe(0);
+    expect(count(3)).toBe(twos);
+    for (let i = 0; i < mask.length; i++) expect(mask[i]).toBe(before[i] === 2 ? 3 : before[i]);
+  });
+
+  it('never touches another segment or the background', () => {
+    const mask = Uint8Array.from([0, 1, 2, 3, 4, 2, 0]);
+    expect(relabel(mask, 2, 3)).toBe(2);
+    expect(Array.from(mask)).toEqual([0, 1, 3, 3, 4, 3, 0]);
+  });
+
+  it('refuses values outside 1 to 255 and leaves the mask as it was', () => {
+    const mask = Uint8Array.from([0, 1, 2, 0]);
+    for (const [from, to] of [[0, 3], [2, 0], [2, 256], [256, 1], [-1, 3], [2, 1.5], [Number.NaN, 3]]) {
+      expect(relabel(mask, from, to)).toBe(0);
+    }
+    expect(Array.from(mask)).toEqual([0, 1, 2, 0]);
+  });
+
+  it('does nothing when the value is absent or unchanged', () => {
+    const mask = Uint8Array.from([0, 1, 2]);
+    expect(relabel(mask, 5, 3)).toBe(0);
+    expect(relabel(mask, 2, 2)).toBe(0);
+    expect(Array.from(mask)).toEqual([0, 1, 2]);
+  });
+});
+
+describe('eraseAll', () => {
+  it('empties every segment and returns how many voxels were cleared', () => {
+    const dims: Dims = [3, 3, 3];
+    const { mask, box, count } = volume(dims);
+    box(0, 0, 0, 2, 2, 0, 1);
+    box(0, 0, 1, 1, 1, 1, 2);
+    box(2, 2, 2, 2, 2, 2, 255);
+    expect(eraseAll(mask, [])).toBe(9 + 4 + 1);
+    expect(count(0)).toBe(27);
+  });
+
+  it('keeps the voxels of locked segments', () => {
+    const mask = Uint8Array.from([0, 1, 2, 3, 4, 3, 1]);
+    expect(eraseAll(mask, [3, 1])).toBe(2);
+    expect(Array.from(mask)).toEqual([0, 1, 0, 3, 0, 3, 1]);
+  });
+
+  it('takes the locked values as a set too', () => {
+    const mask = Uint8Array.from([4, 2, 4]);
+    expect(eraseAll(mask, new Set([4]))).toBe(1);
+    expect(Array.from(mask)).toEqual([4, 0, 4]);
+  });
+
+  it('changes nothing on an empty mask', () => {
+    const mask = new Uint8Array(5);
+    expect(eraseAll(mask, [])).toBe(0);
+    expect(Array.from(mask)).toEqual([0, 0, 0, 0, 0]);
   });
 });
 

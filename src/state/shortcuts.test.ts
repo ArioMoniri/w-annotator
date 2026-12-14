@@ -90,6 +90,12 @@ describe('bindings', () => {
     expect(actionFor(b, 'shift+arrowright')).toBe('window.moreContrast');
     expect(actionFor(b, 'shift+arrowleft')).toBe('window.lessContrast');
   });
+  it('lists Erase all with the segment actions, with no key until one is chosen', () => {
+    const erase = ACTIONS.find((a) => a.label === 'Erase all');
+    expect(erase).toMatchObject({ id: 'mask.eraseAll', group: 'Segments', key: '' });
+    expect(defaultBindings()['mask.eraseAll']).toBe('');
+    expect(formatCombo('', false)).toBe('—');
+  });
   it('has keys for zoom', () => {
     const b = defaultBindings();
     expect(actionFor(b, '=')).toBe('view.zoomIn');
