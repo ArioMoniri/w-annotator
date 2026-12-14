@@ -571,6 +571,27 @@ for (const size of [
   });
 }
 
+test('with a wide system font at 1024×640, the range tip that carries the box hint stays inside the strip', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 640 });
+  await openPhantom(page);
+  // Verdana stands in for the wider fonts of some systems (Linux CI): the strip must hold up with any.
+  await page.addStyleTag({ content: ':root { --font-ui: Verdana, sans-serif; }' });
+  await page.keyboard.press('t');
+  await page.waitForTimeout(150);
+  const tip = await page.locator('.strip').evaluate((strip) => {
+    const options = strip.querySelector('.options')!;
+    const field = options.querySelector('.field.hinted') as HTMLElement | null;
+    if (!field) return null;
+    const after = getComputedStyle(field, '::after');
+    // Border-box sizing: the width includes the padding.
+    const right = field.getBoundingClientRect().left + parseFloat(after.width);
+    return { tipRight: right, optionsRight: options.getBoundingClientRect().right, overflow: options.scrollWidth - options.clientWidth };
+  });
+  expect(tip, 'the hint is folded into the range tip at 1024').not.toBeNull();
+  expect(tip!.tipRight).toBeLessThanOrEqual(tip!.optionsRight);
+  expect(tip!.overflow).toBeLessThanOrEqual(0);
+});
+
 test('in a room a cut reaches the other person, and a fill preview does not until it is applied', async ({ browser }) => {
   const host = await (await browser.newContext()).newPage();
   const guest = await (await browser.newContext()).newPage();

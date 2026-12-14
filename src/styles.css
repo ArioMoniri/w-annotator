@@ -3730,6 +3730,16 @@ select.select.choice {
   min-width: 0;
 }
 
+/*
+ * A tip that carries a dropped hint is two sentences: it wraps, so with a wide system font
+ * it never reaches past the strip and makes the strip think it does not fit.
+ */
+.strip .options .field.hinted[data-tip]::after {
+  white-space: normal;
+  width: max-content;
+  max-width: 280px;
+}
+
 /* A field that carries a dropped hint as its tip shows it for the keyboard too. */
 .strip .options .field.hinted[data-tip]:focus-within::after {
   opacity: 1;

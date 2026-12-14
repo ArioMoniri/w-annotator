@@ -606,9 +606,11 @@ test('Paint over set to Only Parenchyma stays on the next case after Done and ne
   await fakeOutputFolder(page, 'labels_corrected', presetFor('pancreas'));
   await openFolder(page, { path: pancreasFolder, then: 'choose' });
   await expect.poll(() => voxels(page, 3)).toBe(countOf(pantherLabel, 2));
-  // On Duct, painting only inside Parenchyma leaves PDAC and the lesions as they are.
+  // On Duct, painting only inside Parenchyma leaves PDAC and the lesions as they are. A tight strip
+  // (a narrow window or a wide system font) shows Paint over as one list instead of buttons and `Only…`.
   await page.keyboard.press('b');
-  await page.getByLabel('Paint only inside a segment').selectOption({ label: 'Only Parenchyma' });
+  const paintOver = page.getByLabel('Paint only inside a segment').or(page.getByLabel('Paint over', { exact: true }).locator('xpath=self::select'));
+  await paintOver.selectOption({ label: 'Only Parenchyma' });
   const chip = page.locator('.strip .chip');
   await expect(chip).toHaveText('Duct, inside Parenchyma');
 
@@ -618,7 +620,7 @@ test('Paint over set to Only Parenchyma stays on the next case after Done and ne
   // A new image opens on Crosshair; back on the brush, the choice is still there.
   await page.keyboard.press('b');
   await expect(chip).toHaveText('Duct, inside Parenchyma');
-  await expect(page.getByLabel('Paint only inside a segment')).toHaveValue('3');
+  await expect(paintOver).toHaveValue('3');
   await expect(toastSaying(page, 'Paint over is back to Everything.')).toHaveCount(0);
 });
 
