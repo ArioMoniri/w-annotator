@@ -158,7 +158,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/edgedriver"
           cd "$RUNNER_TEMP/edgedriver"
           curl -fsSL --retry 3 -o driver.zip "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip"
-          unzip -o -q driver.zip msedgedriver.exe
+          # The runner image no longer has unzip; Windows' own tar (bsdtar) reads zip.
+          /c/Windows/System32/tar.exe -xf driver.zip msedgedriver.exe
           echo "W_NATIVE_DRIVER=$(cygpath -w "$PWD/msedgedriver.exe")" >> "$GITHUB_ENV"
       - name: Desktop e2e (Linux)
         if: runner.os == 'Linux' && !cancelled()
