@@ -5101,7 +5101,7 @@ dependencies = [
 
 [[package]]
 name = "w-annotator"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "dunce",
  "if-addrs",
