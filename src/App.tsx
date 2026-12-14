@@ -25,6 +25,7 @@ import { ToolRail } from './ui/ToolRail';
 import { TopBar } from './ui/TopBar';
 import { Viewports } from './ui/Viewports';
 import { droppedFiles, pickImage, pickMask, toInputFiles } from './ui/files';
+import { newSegment } from './ui/addMenu';
 import { getSettings } from './state/settings';
 import { chooseLayout, currentLayout } from './state/views';
 import { Tour } from './tour/Tour';
@@ -76,11 +77,12 @@ function useHotkeys() {
       'brush.smaller': () => session.setBrushSize(stepBrushSize(get().brushSize, -1, get().brushMin)),
       'brush.larger': () => session.setBrushSize(stepBrushSize(get().brushSize, 1, get().brushMin)),
       'mask.interpolate': () => session.fillBetweenSlices(),
-      'segment.new': () => session.addSegment(),
+      'segment.new': () => newSegment(session.addSegment),
       'segment.next': () => cycleSegment(1),
       'segment.previous': () => cycleSegment(-1),
       'mask.outline': () => session.setOutlineOnly(!get().outlineOnly),
       'mask.toggle': () => session.setMaskHidden(!get().maskHidden),
+      'mask.eraseAll': () => void session.eraseAllMask(),
       'window.next': () => windowing.stepWindowPreset(1),
       'window.previous': () => windowing.stepWindowPreset(-1),
       // A lower level is a brighter picture; a narrower window is more contrast.

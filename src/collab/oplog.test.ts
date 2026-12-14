@@ -195,4 +195,74 @@ describe('OpLog', () => {
       }
     }
   });
+
+  describe('taking back edits the room refused', () => {
+    /** What of a later edit goes again over refused ones: here, all of it when it writes the same voxel. */
+    const over = (op: Write, under: Write[]) => (under.some((u) => u.index === op.index) ? op : null);
+
+    it('hands back only the refused edits, in order, and leaves the others waiting', () => {
+      const a = person();
+      a.edit(0, 1);
+      const refused = a.edit(1, 2);
+      a.edit(2, 3);
+      const alsoRefused = a.edit(3, 4);
+      expect(a.log.takeRefused(new Set([refused, alsoRefused]), over)).toEqual([
+        { index: 1, value: 2 },
+        { index: 3, value: 4 },
+      ]);
+      expect(a.log.unconfirmed()).toEqual([
+        { index: 0, value: 1 },
+        { index: 2, value: 3 },
+      ]);
+    });
+
+    it('sends again, after a refused edit, what a later edit that got through wrote over it, so the later one stays on top', () => {
+      const a = person();
+      const refused = a.edit(5, 1);
+      a.edit(5, 2);
+      a.edit(6, 3);
+      expect(a.log.takeRefused(new Set([refused]), over)).toEqual([
+        { index: 5, value: 1 },
+        { index: 5, value: 2 },
+      ]);
+      // The later ones got through and come back as usual.
+      expect(a.log.unconfirmed()).toEqual([
+        { index: 5, value: 2 },
+        { index: 6, value: 3 },
+      ]);
+    });
+
+    it('does not send again an edit that got through and was then painted over by someone else', () => {
+      // Mine: X (refused) at 1, then Y (got through) at 2. Someone else then paints Z over Y.
+      const a = person();
+      const x = a.edit(1, 1);
+      const y = a.edit(2, 2);
+      a.log.remote(1, { index: 2, value: 2 }, y);
+      a.log.remote(2, { index: 2, value: 9 });
+      const again = a.log.takeRefused(new Set([x]), over).map((op) => ({ op, cid: a.log.local(op) }));
+      expect(again.map((w) => w.op)).toEqual([{ index: 1, value: 1 }]);
+      again.forEach((w, i) => a.log.ack(w.cid, 3 + i));
+      expect(a.synced[2]).toBe(9);
+      expect(a.live[2]).toBe(9);
+      expect(a.synced[1]).toBe(1);
+    });
+
+    it('sends them again under new ids, which the room numbers as usual', () => {
+      const a = person();
+      const refused = a.edit(1, 2);
+      const again = a.log.takeRefused(new Set([refused]), over).map((op) => a.log.local(op));
+      expect(again[0]).toBeGreaterThan(refused);
+      a.log.ack(again[0], 1);
+      expect(a.log.pending).toBe(0);
+      expect(a.synced[1]).toBe(2);
+    });
+
+    it('hands back nothing for an edit already numbered', () => {
+      const a = person();
+      const cid = a.edit(0, 1);
+      a.log.ack(cid, 1);
+      expect(a.log.takeRefused(new Set([cid]), over)).toEqual([]);
+      expect(a.log.pending).toBe(0);
+    });
+  });
 });

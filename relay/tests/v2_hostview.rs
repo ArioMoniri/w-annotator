@@ -58,8 +58,9 @@ async fn a_guest_reaches_only_the_host_whatever_target_it_names() {
             (header.kind, header.from, header.seq),
             (SLICE_REQUEST, a.id, 13)
         );
+        // Only the host sends keys; a guest's is refused, not queued for the host.
         a.send_frame(KEY, to, 14, b"x25519").await;
-        assert_eq!(host.frame().await.0.kind, KEY);
+        assert_eq!(a.text("error").await["code"], "forbidden");
     }
     a.sync().await;
     // The other guest heard none of it, and the guest got no ack from the relay.

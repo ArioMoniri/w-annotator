@@ -3,6 +3,7 @@ import { gzipSync } from 'fflate';
 import { readVolume } from './index';
 import { encode, niftiBytes, ramp, type NiiOpts } from './fixtures';
 import type { ScalarType } from './util';
+import { looksLikeCt } from '../viewer/window';
 
 const read = (name: string, bytes: Uint8Array) => readVolume([{ name, bytes }]);
 const close = (actual: number[], expected: number[]) => {
@@ -122,6 +123,17 @@ describe('NIfTI data', () => {
     expect(Array.from(v.data)).toEqual(ramp(12).map((x) => x * 0.5 - 10));
   });
 
+  it('reads unsigned CT stored with an intercept of -1024 as Hounsfield units, and as CT', () => {
+    // Air, water, fat, soft tissue and bone, stored as HU + 1024.
+    const hu = [-1024, 0, -100, 40, 1000, 60];
+    const stored = hu.map((v) => v + 1024);
+    const v = read('ct.nii.gz', gzipSync(niftiBytes({ dim: [3, 2, 1], datatype: 512, bitpix: 16, data: encode(stored, 'uint16'), slope: 1, inter: -1024 })));
+    expect(v.dims).toEqual([3, 2, 1]);
+    expect(Array.from(v.data)).toEqual(hu);
+    const values = Array.from(v.data);
+    expect(looksLikeCt([Math.min(...values), Math.max(...values)])).toBe(true);
+  });
+
   it('keeps the stored type when scaling is the identity or slope is 0', () => {
     expect(read('a.nii', niftiBytes(base({ slope: 1, inter: 0 }))).data).toBeInstanceOf(Int16Array);
     expect(read('a.nii', niftiBytes(base({ slope: 0, inter: 5 }))).data).toBeInstanceOf(Int16Array);
@@ -174,6 +186,17 @@ describe('NIfTI data', () => {
 
   it('reads a gzipped file that is named .nii', () => {
     expect(read('a.nii', gzipSync(niftiBytes(base()))).dims).toEqual([3, 2, 2]);
+  });
+
+  it('reads a .nii.gz whose gzip trailer states the wrong size, using only the memory the data needs', () => {
+    const plain = niftiBytes(base());
+    for (const size of [10, 0xffffffff]) {
+      const gz = gzipSync(plain);
+      new DataView(gz.buffer).setUint32(gz.length - 4, size >>> 0, true);
+      const v = read('ct.nii.gz', gz);
+      expect(Array.from(v.data)).toEqual(ramp(12));
+      expect(v.data.buffer.byteLength).toBe(plain.length);
+    }
   });
 });
 

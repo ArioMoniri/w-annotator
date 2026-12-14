@@ -1,4 +1,4 @@
-import { decompressSync, gunzipSync } from 'fflate';
+import { AsyncGunzip, Decompress, Gunzip, Inflate, gzip as gzipOffThread, type DeflateOptions } from 'fflate';
 import { leafName } from './names';
 import type { InputFile, ScalarArray } from './types';
 
@@ -137,21 +137,158 @@ export function isGzip(bytes: Uint8Array): boolean {
   return bytes.length > 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
 }
 
-export function gunzip(bytes: Uint8Array): Uint8Array {
+/**
+ * The most a file may unpack to. Generous: an image this size is already far more than the
+ * viewer can show, and it keeps a small file from asking for gigabytes it does not hold.
+ */
+export const MAX_UNPACKED = 2 ** 31;
+
+export const TOO_LARGE = 'This image is too large to open.';
+/** Deflate never packs better than about 1032 to 1, so a gzip trailer claiming more is false. */
+const BEST_RATIO = 1032;
+/** Input is fed to the unpacker in steps this big, so one step unpacks to some 16 MB at most. */
+const STEP = 16 << 10;
+
+/** The unpacked size a gzip trailer states, if the data could really hold it and it is within `max`. */
+function statedSize(bytes: Uint8Array, max: number): number | undefined {
+  if (bytes.length < 18) return undefined;
+  const size = new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 4, 4).getUint32(0, true);
+  return size > 0 && size <= max && size <= bytes.length * BEST_RATIO ? size : undefined;
+}
+
+/** fflate's code for a gzip header it cannot read: after a whole member, that is bytes that are not gzip. */
+const BAD_GZIP_HEADER = 6;
+
+/**
+ * True when an unpacker's error only means that bytes which are not gzip follow the data: a
+ * header it cannot read, after some data came out. gzip itself ignores such bytes with a warning.
+ */
+function trailingBytes(e: unknown, out: number): boolean {
+  return out > 0 && (e as { code?: unknown } | null)?.code === BAD_GZIP_HEADER;
+}
+
+/**
+ * Feeds `bytes` to a streaming unpacker in steps, until all is in or `enough()` says to stop.
+ * `out()` is how much has come out so far: data followed by bytes that are not gzip is kept.
+ */
+function feed(stream: Gunzip | Decompress | Inflate, bytes: Uint8Array, enough: () => boolean, out: () => number): void {
   try {
-    return gunzipSync(bytes);
-  } catch {
+    for (let o = 0; o < bytes.length && !enough(); o += STEP) {
+      stream.push(bytes.subarray(o, Math.min(bytes.length, o + STEP)), o + STEP >= bytes.length);
+    }
+  } catch (e) {
+    if (e instanceof IoError) throw e;
+    if (enough() || trailingBytes(e, out())) return;
     throw new IoError(DAMAGED);
   }
 }
 
-/** Inflates zlib, gzip or raw deflate data. */
-export function inflateAny(bytes: Uint8Array): Uint8Array {
-  try {
-    return decompressSync(bytes);
-  } catch {
-    throw new IoError(DAMAGED);
+/** A buffer that grows as unpacked data comes in, up to `max` bytes. */
+function grower(first: number, max: number) {
+  let out = new Uint8Array(Math.min(max, first));
+  let n = 0;
+  return {
+    size: () => n,
+    add(chunk: Uint8Array) {
+      if (n + chunk.length > out.length) {
+        if (n + chunk.length > max) throw new IoError(TOO_LARGE);
+        const grown = new Uint8Array(Math.min(max, Math.max(out.length * 2, n + chunk.length)));
+        grown.set(out.subarray(0, n));
+        out = grown;
+      }
+      out.set(chunk, n);
+      n += chunk.length;
+    },
+    result: () => (n === out.length ? out : out.slice(0, n)),
+  };
+}
+
+/**
+ * Unpacks gzip data, every member of it. The size in the gzip trailer is only a hint, because a
+ * file can state any size: the buffer grows as the data really unpacks, up to `max` bytes.
+ */
+export function gunzip(bytes: Uint8Array, max = MAX_UNPACKED): Uint8Array {
+  const buf = grower(statedSize(bytes, max) ?? Math.max(1024, bytes.length * 4), max);
+  feed(new Gunzip((chunk) => buf.add(chunk)), bytes, () => false, buf.size);
+  return buf.result();
+}
+
+/** Unpacks raw deflate data, as in deflated DICOM. The buffer grows as the data really unpacks, up to `max` bytes. */
+export function inflateRaw(bytes: Uint8Array, max = MAX_UNPACKED): Uint8Array {
+  const buf = grower(Math.max(1024, bytes.length * 4), max);
+  feed(new Inflate((chunk) => buf.add(chunk)), bytes, () => false, buf.size);
+  return buf.result();
+}
+
+/**
+ * Unpacks zlib, gzip or raw deflate data (gzip only, if `gzipOnly`) into a buffer of exactly
+ * `size` bytes, and stops once it is full, however much more the data would give. Shorter
+ * when the data ends early.
+ */
+export function inflateUpTo(bytes: Uint8Array, size: number, gzipOnly = false): Uint8Array {
+  const out = new Uint8Array(size);
+  let n = 0;
+  const take = (chunk: Uint8Array) => {
+    const m = Math.min(chunk.length, size - n);
+    out.set(m === chunk.length ? chunk : chunk.subarray(0, m), n);
+    n += m;
+  };
+  feed(gzipOnly ? new Gunzip(take) : new Decompress(take), bytes, () => n >= size, () => n);
+  return n === size ? out : out.subarray(0, n);
+}
+
+/** Input is handed to the worker in copies this big; the worker takes ownership of each. */
+const WORKER_STEP = 1 << 20;
+
+/**
+ * Like `gunzip`, in a worker, so that the window stays responsive while a large file unpacks.
+ * A trailer that states a size the data cannot hold is not trusted: such data is unpacked
+ * here, step by step, as `gunzip` does.
+ */
+export function gunzipAsync(bytes: Uint8Array, max = MAX_UNPACKED): Promise<Uint8Array> {
+  const stated = statedSize(bytes, max);
+  if (stated === undefined) {
+    try {
+      return Promise.resolve(gunzip(bytes, max));
+    } catch (e) {
+      return Promise.reject(e instanceof IoError ? e : new IoError(DAMAGED));
+    }
   }
+  return new Promise((resolve, reject) => {
+    // The trailer states only the last member's size: the buffer grows if there are more.
+    const buf = grower(stated, max);
+    let settled = false;
+    const stream = new AsyncGunzip((err, chunk, final) => {
+      if (settled) return;
+      if (err) {
+        settled = true;
+        if (trailingBytes(err, buf.size())) resolve(buf.result());
+        else reject(new IoError(DAMAGED));
+        return;
+      }
+      try {
+        buf.add(chunk);
+      } catch (e) {
+        settled = true;
+        stream.terminate();
+        reject(e);
+        return;
+      }
+      if (final) {
+        settled = true;
+        resolve(buf.result());
+      }
+    });
+    // Copies, as the worker takes over each buffer it is given: the file stays as it was.
+    for (let o = 0; o < bytes.length; o += WORKER_STEP) stream.push(bytes.slice(o, o + WORKER_STEP), o + WORKER_STEP >= bytes.length);
+  });
+}
+
+/** Packs data as gzip in a worker. The same bytes as `gzipSync` with the same level and `mtime: 0`. */
+export function gzipAsync(data: Uint8Array, level: DeflateOptions['level'] = 4): Promise<Uint8Array> {
+  return new Promise((resolve, reject) =>
+    gzipOffThread(data, { level, mtime: 0 }, (err, out) => (err ? reject(err) : resolve(out))),
+  );
 }
 
 export function latin1(bytes: Uint8Array, start = 0, end = bytes.length): string {
@@ -222,8 +359,22 @@ export function voxelCount(dims: number[]): number {
     if (!Number.isInteger(d) || d < 1) throw new IoError('This file has an invalid image size and cannot be read.');
     n *= d;
   }
-  if (n > 2 ** 32) throw new IoError('This image is too large to open.');
+  if (n > 2 ** 32) throw new IoError(TOO_LARGE);
   return n;
+}
+
+/** Frames a file may hold whatever its frame size: plenty for real multi-frame images and segmentations. */
+const FRAMES_ANY_SIZE = 65_536;
+
+/**
+ * Rejects a frame count that the frame size cannot account for. Every frame costs some memory
+ * of its own, so a file of tiny frames could otherwise grow into gigabytes as it is read. Real
+ * files with more frames than the floor have large frames: one frame per pixel of a frame is allowed.
+ */
+export function checkFrames(frames: number, rows: number, cols: number): void {
+  if (frames > Math.max(FRAMES_ANY_SIZE, rows * cols)) {
+    throw new IoError('This DICOM file has too many frames to open. It may be damaged.');
+  }
 }
 
 export function parseNumbers(text: string): number[] {

@@ -1,4 +1,5 @@
 import type { StartFrom } from './layout';
+import { labelSetOf, type LabelSet } from './progress';
 
 /** What is needed to open the same dataset again after a reload. */
 export interface Resume {
@@ -11,6 +12,8 @@ export interface Resume {
   /** The case on screen. */
   case: string | null;
   start: StartFrom;
+  /** Where segment names come from; read as from the files when missing. */
+  labels?: LabelSet;
 }
 
 const OPEN_KEY = 'w-annotator:dataset';
@@ -57,12 +60,12 @@ export function saveResume(r: Resume | null, store: Storage | null = session()):
   }
 }
 
-export function loadResume(store: Storage | null = session()): Resume | null {
+export function loadResume(store: Storage | null = session()): (Resume & { labels: LabelSet }) | null {
   try {
     const r = JSON.parse(store?.getItem(OPEN_KEY) ?? 'null') as Partial<Resume> | null;
     if (!r || typeof r.name !== 'string' || (r.start !== 'own' && r.start !== 'first')) return null;
     const text = (v: unknown) => (typeof v === 'string' ? v : null);
-    return { name: r.name, root: text(r.root), output: text(r.output), case: text(r.case), start: r.start };
+    return { name: r.name, root: text(r.root), output: text(r.output), case: text(r.case), start: r.start, labels: labelSetOf(r.labels) ?? 'files' };
   } catch {
     return null;
   }
@@ -100,7 +103,7 @@ export async function resumeDataset<F, O>(deps: {
   store?: Storage | null;
   reopenFolder: (path: string) => Promise<F[] | null>;
   reopenOutput: (path: string) => Promise<O | null>;
-  open: (files: F[], r: { output: O | null; case: string | null; start: StartFrom }) => Promise<void>;
+  open: (files: F[], r: { output: O | null; case: string | null; start: StartFrom; labels: LabelSet }) => Promise<void>;
   say: (text: string) => void;
 }): Promise<void> {
   const store = deps.store === undefined ? session() : deps.store;
@@ -113,5 +116,5 @@ export async function resumeDataset<F, O>(deps: {
     return;
   }
   const output = r.output ? await deps.reopenOutput(r.output) : null;
-  await deps.open(files, { output, case: r.case, start: r.start });
+  await deps.open(files, { output, case: r.case, start: r.start, labels: r.labels });
 }

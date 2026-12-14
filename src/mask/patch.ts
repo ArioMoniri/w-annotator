@@ -90,10 +90,6 @@ export function patchFits(patch: Patch, length: number): boolean {
   return total === patch.after.length;
 }
 
-export function patchVoxelCount(patch: Patch): number {
-  return patch.after.length;
-}
-
 export function patchSlices(patch: Patch, sliceSize: number): number[] {
   const set = new Set<number>();
   for (let r = 0; r < patch.starts.length; r++) {
@@ -143,10 +139,15 @@ export function decodePatch(bytes: Uint8Array): Patch {
 export function applyPatchWhereUnchanged(buf: Uint8Array, patch: Patch, side: 'before' | 'after'): Patch | null {
   const want = patch[side];
   const expect = side === 'before' ? patch.after : patch.before;
-  const starts: number[] = [];
-  const lengths: number[] = [];
-  const before: number[] = [];
-  const after: number[] = [];
+  // Sized for the most that can be written: every voxel, in at most one run per two voxels of each run, rounded up.
+  const total = want.length;
+  const maxRuns = Math.min(total, patch.starts.length + Math.ceil(total / 2));
+  const starts = new Uint32Array(maxRuns);
+  const lengths = new Uint32Array(maxRuns);
+  const before = new Uint8Array(total);
+  const after = new Uint8Array(total);
+  let runs = 0;
+  let n = 0;
   let o = 0;
   for (let r = 0; r < patch.starts.length; r++) {
     const start = patch.starts[r];
@@ -154,32 +155,84 @@ export function applyPatchWhereUnchanged(buf: Uint8Array, patch: Patch, side: 'b
     if (start + len > buf.length || o + len > want.length || o + len > expect.length) {
       throw new Error('Patch does not fit this mask');
     }
-    let runStart = -1;
+    let inRun = false;
     for (let i = 0; i < len; i++) {
       const at = start + i;
       if (buf[at] === expect[o + i] && want[o + i] !== buf[at]) {
-        if (runStart < 0) {
-          runStart = at;
-          starts.push(at);
-          lengths.push(0);
+        if (!inRun) {
+          inRun = true;
+          starts[runs] = at;
+          lengths[runs++] = 0;
         }
-        lengths[lengths.length - 1]++;
-        before.push(buf[at]);
-        after.push(want[o + i]);
+        lengths[runs - 1]++;
+        before[n] = buf[at];
+        after[n++] = want[o + i];
         buf[at] = want[o + i];
       } else {
-        runStart = -1;
+        inRun = false;
       }
     }
     o += len;
   }
-  if (starts.length === 0) return null;
+  if (runs === 0) return null;
   return {
-    starts: Uint32Array.from(starts),
-    lengths: Uint32Array.from(lengths),
-    before: Uint8Array.from(before),
-    after: Uint8Array.from(after),
+    starts: starts.slice(0, runs),
+    lengths: lengths.slice(0, runs),
+    before: n === total ? before : before.slice(0, n),
+    after: n === total ? after : after.slice(0, n),
   };
+}
+
+/**
+ * The part of `patch` on voxels one of `others` also covers, with its values there, or null
+ * when there is none. Runs keep the order they have in `patch`.
+ */
+export function patchWithin(patch: Patch, others: Patch[]): Patch | null {
+  const spans: [number, number][] = [];
+  for (const o of others) for (let r = 0; r < o.starts.length; r++) if (o.lengths[r] > 0) spans.push([o.starts[r], o.starts[r] + o.lengths[r]]);
+  spans.sort((a, b) => a[0] - b[0]);
+  const merged: [number, number][] = [];
+  for (const [s, e] of spans) {
+    const last = merged[merged.length - 1];
+    if (last && s <= last[1]) last[1] = Math.max(last[1], e);
+    else merged.push([s, e]);
+  }
+  const hasBefore = patch.before.length === patch.after.length;
+  const starts: number[] = [];
+  const lengths: number[] = [];
+  const pieces: [from: number, to: number][] = [];
+  let o = 0;
+  for (let r = 0; r < patch.starts.length; r++) {
+    const s = patch.starts[r];
+    const e = s + patch.lengths[r];
+    // The first span that ends after this run starts.
+    let lo = 0;
+    let hi = merged.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (merged[mid][1] <= s) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = lo; i < merged.length && merged[i][0] < e; i++) {
+      const a = Math.max(s, merged[i][0]);
+      const b = Math.min(e, merged[i][1]);
+      starts.push(a);
+      lengths.push(b - a);
+      pieces.push([o + a - s, o + b - s]);
+    }
+    o += patch.lengths[r];
+  }
+  if (starts.length === 0) return null;
+  const total = lengths.reduce((n, l) => n + l, 0);
+  const after = new Uint8Array(total);
+  const before = new Uint8Array(hasBefore ? total : 0);
+  let at = 0;
+  for (const [from, to] of pieces) {
+    after.set(patch.after.subarray(from, to), at);
+    if (hasBefore) before.set(patch.before.subarray(from, to), at);
+    at += to - from;
+  }
+  return { starts: Uint32Array.from(starts), lengths: Uint32Array.from(lengths), before, after };
 }
 
 /**
@@ -246,13 +299,4 @@ export function splitPatch(patch: Patch, maxBytes: number): Patch[] {
   }
   close();
   return out;
-}
-
-/**
- * "Paint over: Empty only". Puts back, in `cur`, every voxel that the patch
- * changed from one segment to another, so painting never takes voxels from a
- * neighbour. Erasing is left alone. Returns how many voxels were put back.
- */
-export function restoreOverwritten(cur: Uint8Array, patch: Patch): number {
-  return restoreWhere(cur, patch, (before, after) => before !== 0 && after !== 0);
 }

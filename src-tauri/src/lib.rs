@@ -148,7 +148,7 @@ fn recovery_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 /// Writes the raw request body as the recovery copy for the key in the
 /// `x-recovery-key` header. An `x-image-path` header is remembered only if the
-/// user chose that file in this run of the app.
+/// user opened that image in this run of the app (see `Allowed::check_opened`).
 #[tauri::command(async)]
 fn recovery_write(
     app: AppHandle,
@@ -164,7 +164,7 @@ fn recovery_write(
         .headers()
         .get(recovery::IMAGE_PATH_HEADER)
         .and_then(|v| files::decode_path_header(v.as_bytes()).ok())
-        .and_then(|path| allowed.check_write(&path).ok());
+        .and_then(|path| allowed.check_opened(&path).ok());
     let bytes = body_bytes(request.body())?;
     recovery::write(&recovery_dir(&app)?, key, &bytes, image.as_deref())
         .map_err(|e| format!("Could not write the recovery copy: {e}"))
@@ -261,52 +261,27 @@ fn picked(path: FilePath) -> Result<PathBuf, String> {
         .map_err(|e| format!("Could not use that location: {e}"))
 }
 
-/// Shows an open dialog. The chosen files (or, with `directory`, every file in
-/// the chosen folder) become readable; chosen files also become writable.
+/// Shows a folder dialog. Every file in the chosen folder becomes readable,
+/// none writable, and the list of them is returned. Single files are not
+/// picked here: those the user opens alone arrive by drop or "Open with".
 #[tauri::command]
 async fn pick_open_paths(
     window: WebviewWindow,
     allowed: State<'_, Allowed>,
-    multiple: Option<bool>,
-    directory: Option<bool>,
     title: Option<String>,
-    filters: Option<Vec<Filter>>,
 ) -> Result<Vec<String>, String> {
-    let dialog = file_dialog(&window, title, filters);
-    if directory.unwrap_or(false) {
-        let (tx, rx) = oneshot::channel();
-        dialog.pick_folder(move |folder| {
-            let _ = tx.send(folder);
-        });
-        let Some(folder) = rx.await.map_err(|e| e.to_string())? else {
-            return Ok(Vec::new());
-        };
-        let folder = picked(folder)?;
-        let files = allowed
-            .allow_dir(&folder)
-            .map_err(|e| format!("Could not open {}: {e}", display(&folder)))?;
-        return Ok(files.iter().map(|p| display(p)).collect());
-    }
-
     let (tx, rx) = oneshot::channel();
-    if multiple.unwrap_or(false) {
-        dialog.pick_files(move |files| {
-            let _ = tx.send(files.unwrap_or_default());
-        });
-    } else {
-        dialog.pick_file(move |file| {
-            let _ = tx.send(file.into_iter().collect());
-        });
-    }
-    let mut out = Vec::new();
-    for file in rx.await.map_err(|e| e.to_string())? {
-        let path = picked(file)?;
-        let full = allowed
-            .allow_file(&path)
-            .map_err(|e| format!("Could not open {}: {e}", display(&path)))?;
-        out.push(display(&full));
-    }
-    Ok(out)
+    file_dialog(&window, title, None).pick_folder(move |folder| {
+        let _ = tx.send(folder);
+    });
+    let Some(folder) = rx.await.map_err(|e| e.to_string())? else {
+        return Ok(Vec::new());
+    };
+    let folder = picked(folder)?;
+    let files = allowed
+        .allow_dir(&folder)
+        .map_err(|e| format!("Could not open {}: {e}", display(&folder)))?;
+    Ok(files.iter().map(|p| display(p)).collect())
 }
 
 /// A folder the user picked to save into, with the names of the files already in it.
@@ -350,7 +325,9 @@ async fn pick_output_folder(
 
 /// Lists again a folder picked in a dialog during this run (or one inside it),
 /// for the web side coming back after a reload. Refused for any other folder.
-#[tauri::command]
+/// `async`, like the other file commands, so a long walk of a large or slow
+/// folder runs off the main thread and the window keeps drawing.
+#[tauri::command(async)]
 fn reopen_folder(allowed: State<'_, Allowed>, path: String) -> Result<Vec<String>, String> {
     let files = allowed
         .reopen_dir(Path::new(&path))
@@ -359,7 +336,7 @@ fn reopen_folder(allowed: State<'_, Allowed>, path: String) -> Result<Vec<String
 }
 
 /// Lists again a folder picked to save into during this run. Refused for any other folder.
-#[tauri::command]
+#[tauri::command(async)]
 fn reopen_output_folder(allowed: State<'_, Allowed>, path: String) -> Result<OutputFolder, String> {
     let files = allowed
         .reopen_out_dir(Path::new(&path))
@@ -386,7 +363,7 @@ async fn pick_save_path(
         default_name.as_deref(),
     ) {
         let full = allowed
-            .allow_file(&path)
+            .allow_save_target(&path)
             .map_err(|e| format!("Could not save to {}: {e}", display(&path)))?;
         return Ok(Some(display(&full)));
     }
@@ -403,7 +380,7 @@ async fn pick_save_path(
     };
     let path = picked(file)?;
     let full = allowed
-        .allow_file(&path)
+        .allow_save_target(&path)
         .map_err(|e| format!("Could not save to {}: {e}", display(&path)))?;
     Ok(Some(display(&full)))
 }

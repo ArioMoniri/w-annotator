@@ -208,14 +208,14 @@ Kind 9 is new relative to the kind list in `ROOMS.md` C8; see the decisions ther
 |---|---|---|---|---|
 | 1, 2 | yes, **ordered** | yes | refused `forbidden` | Host's: all guests. Guest's: **the host only**, not ordered, not acked |
 | 5 | yes | yes | yes | Host's: all guests or the one in `to`. Guest's: the host only |
-| 6 | refused `forbidden` | yes | yes | the host only; 30 burst, 600 per minute per guest, over that `rate-limited` |
+| 6 | refused `forbidden` | yes | yes | the host only; 30 burst, 600 per minute per guest, over that `rate-limited`; over 4 KiB, header included, refused `too-large` |
 | 7 | yes, `to` required | refused `forbidden` | refused `forbidden` | that guest |
-| 8 | yes, `to` required | yes | yes | Host's: that guest. Guest's: the host only |
+| 8 | yes, `to` required | refused `forbidden` | refused `forbidden` | that guest |
 | 3, 4, 9 | refused `forbidden` | refused `forbidden` | refused `forbidden` | **nobody, ever** |
 
 Whatever a guest puts in `to` is replaced by the host's id. In this room type the host is the authority for edits: a guest sends a patch to the host (the `seq` field carries the guest's `cid` through untouched), the host applies it and sends its own ordered patch to everyone. Guests apply edits only from ordered frames, which only the host can produce.
 
-A file frame (kinds 3, 4, 9) for a member whose outbound queue is more than half full is refused with `busy`, so that one member cannot fill another's queue and have them closed with 4002. A sender told `busy` should stop and let the receiver ask again; a sender that waits for the receiver's reports (§18.4) never gets there.
+A file frame (kinds 3, 4, 9) for a member whose outbound queue is more than half full is refused with `busy`, so that one member cannot fill another's queue and have them closed with 4002. So is a guest's edit (kinds 1, 2) in a view-through-host room when the host's queue is more than half full; the guest should send it again later, since an edit is never dropped without a word. A sender told `busy` should stop and let the receiver ask again; a sender that waits for the receiver's reports (§18.4) never gets there.
 
 A refused frame produces `{"t":"error","code":…,"kind":<kind>,"cid":<the seq field>}` (plus `"to"` when a target was named) to the sender and reaches nobody. A targeted frame whose target is a member but not connected, or not a member, produces `error` `offline` with `"to"` (presence frames are dropped silently instead). A frame addressed to oneself is dropped silently.
 
@@ -394,7 +394,7 @@ A member whose connection the relay stops hearing from is closed without a code 
 | Code | Cause |
 |---|---|
 | `bad-message` | Text that is not a JSON object with `"t"`, or a request with a missing or invalid field |
-| `too-large` | Control message over 16 KiB |
+| `too-large` | Control message over 16 KiB, or a slice request (kind 6) over 4 KiB |
 | `bad-frame` | Binary message shorter than the 24-byte header |
 | `bad-version` | Header version byte is not 2 |
 | `bad-epoch` | Header epoch is not `room.epoch` |
@@ -402,7 +402,7 @@ A member whose connection the relay stops hearing from is closed without a code 
 | `wrong-room-type` | Slice frames in a shared-copy room; `room-close` in one |
 | `needs-recipient` | A kind that must name one member was sent with `to` = 0 |
 | `offline` | The named member is not connected or not a member |
-| `busy` | A file frame for a member whose queue is more than half full; the frame was dropped (§5.2) |
+| `busy` | A file frame, or a guest's edit for the host, when the receiver's queue is more than half full; the frame was dropped (§5.2) |
 | `rate-limited` | The room's or the guest's allowance is used up; the frame was dropped |
 | `not-found` | No such member or invite |
 | `exists` | Invite id already registered |
@@ -422,7 +422,8 @@ Errors never close the connection.
 | Host of a view-through-host room | 800 messages/s and 80 MiB/s | 4429 |
 | Per room, all members together | 800 frames/s and 80 MiB/s | frame dropped, `rate-limited` |
 | Slice requests per guest | 30 burst, 600 per minute | frame dropped, `rate-limited` |
-| Outbound queue per connection | 16 MiB, 4096 messages (more than the replay log holds) | 4002; file frames are refused with `busy` from half full |
+| Slice request size | 4 KiB, header included | frame dropped, `too-large` |
+| Outbound queue per connection | 16 MiB, 4096 messages (more than the replay log holds) | 4002; file frames, and a guest's edits for the host, are refused with `busy` from half full |
 | Request header of a new TCP connection | 10 s | Connection closed |
 | Members per room | 16 | 4001 |
 | Invites per room | 64 | `limit` |

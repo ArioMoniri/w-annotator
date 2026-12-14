@@ -10,6 +10,7 @@ import {
   findDataFile,
   geometryFromSteps,
   gunzip,
+  inflateUpTo,
   latin1,
   littleEndianBytes,
   parseNumbers,
@@ -195,18 +196,24 @@ export function readNrrd(file: InputFile, files: InputFile[]): VolumeData {
   } else raw = findDataFile(files, file, dataFile).bytes;
 
   const encoding = (fields.get('encoding') ?? 'raw').toLowerCase();
+  const gzip = encoding === 'gzip' || encoding === 'gz';
   const lineSkip = Number(fields.get('lineskip') ?? 0);
-  for (let n = 0; n < lineSkip; n++) {
+  if (!Number.isSafeInteger(lineSkip) || lineSkip < 0) throw new IoError('This NRRD file has an invalid line skip and cannot be read.');
+  for (let n = 0; n < lineSkip && raw.length > 0; n++) {
     const nl = raw.indexOf(0x0a);
     raw = raw.subarray(nl < 0 ? raw.length : nl + 1);
   }
   const byteSkip = Number(fields.get('byteskip') ?? 0);
+  if (!Number.isSafeInteger(byteSkip) || byteSkip < -1) {
+    throw new IoError('This NRRD file has an invalid byte skip and cannot be read.');
+  }
   const need = total * BYTES[type];
   let all: ScalarArray;
   if (encoding === 'ascii' || encoding === 'text' || encoding === 'txt') {
     all = parseAscii(latin1(raw), type, total);
   } else {
-    if (encoding === 'gzip' || encoding === 'gz') raw = gunzip(raw);
+    // -1 means the data ends the file, which compressed data only shows once it is all unpacked.
+    if (gzip) raw = byteSkip === -1 ? gunzip(raw) : inflateUpTo(raw, byteSkip + need, true);
     else if (encoding !== 'raw') throw new IoError(`NRRD files with "${encoding}" encoding are not supported.`);
     if (byteSkip > 0) raw = raw.subarray(Math.min(byteSkip, raw.length));
     else if (byteSkip === -1 && raw.length > need) raw = raw.subarray(raw.length - need);

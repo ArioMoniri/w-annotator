@@ -6,6 +6,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- A dataset can use fixed pancreas segment names: "Segment names" in the Dataset section, "From the files" (as before) or "Pancreas and lesions". With the second, every case lists 1 PDAC, 2 Pancreas, 3 Parenchyma and 4 Duct, each with its definition as the tooltip, and the add button (or N) offers the lesion types (5 PanNET to 11 Other lesion) from a menu. The choice is kept in the Save to folder. A label numbered some other way keeps its own names.
+- With "Pancreas and lesions", a label that holds Pancreas but neither Parenchyma nor Duct opens with Pancreas moved to Parenchyma; PDAC and lesion types stay as they are, as one step that Undo takes back (not in a room). Done records it in the progress file. A case with no label opens on the four rows, empty, on Pancreas.
+- "Erase all…" in the menu of the mask being edited in Files empties every segment after asking, as one step that Undo takes back. Locked segments keep their voxels, and the rows stay. In a room everyone sees it.
+- With the threshold brush, Ctrl-drag (⌘-drag on a Mac) a box over the image to set the range from the values inside it. Nothing is painted.
+
+### Changed
+
+- A CT now opens with the threshold range −20 to 250 HU. A CT opened after a CT keeps the window and the range last used. Only the display and the brush range change; the image values do not.
+- On a CT, Measurements and its CSV say the values are in HU. Whether an image is a CT follows the "Presets for" choice in the window menu, or else the guess from its values; the status bar follows it too.
+- In a dataset, moving on from a case that is still as it opened, or skipping it, no longer asks to save. A case started from another scan's label still asks.
+- In a dataset, Paint over now stays from one case to the next, so "Only Parenchyma" need not be set again on every case. It goes back to Everything, as before, when the new case does not list that segment or opens on it.
+- In the desktop app, a file dropped on the window or opened with the app can be read but never written, and files beside it on disk are no longer readable: a `.mhd` needs its `.raw` dropped or opened with it. Masks are written only to a place picked in a save dialog or to the Save to folder. The open dialog picks folders only, and the webview no longer has dialog permissions of its own.
+- The room server inside the desktop app makes rooms only for this computer; others on the network join with an invite. In a view-through-host room a guest can no longer send keys, and slice requests are capped in size.
+
+### Fixed
+
+- In a view-through-host room, an edit the room server held back because the host's connection was behind is sent again instead of being lost, with only the part of later edits that lies over it, so newer work on top stays.
+- A damaged or crafted file can no longer make the app unpack without limit or hang: MetaImage, NRRD, DICOM and DICOM SEG files are checked for size first. An image over 2 GiB unpacked is refused as too large.
+- A `.nii.gz` is unpacked off the main thread, so the window stays responsive while a large CT opens. Files written as several gzip parts, or with bytes after the gzip data, open as they should.
+- Edits made while "Done and next" is saving are no longer lost: the case stays open and unsaved, and a message says to press Done again.
+- On a 1280 × 720 window with a dataset open, the four segment rows and the Add segment menu stay in sight: the case list scrolls instead.
+
 ## [0.1.7] - 2026-12-10
 
 ### Changed

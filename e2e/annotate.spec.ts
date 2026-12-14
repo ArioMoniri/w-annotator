@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { SEGMENT_1, SEGMENT_2, drag, isTinted, jumpToVoxel, maskVoxels, openPhantom, pixelAt } from './helpers';
+import { SEGMENT_1, SEGMENT_2, drag, isTinted, jumpToVoxel, maskMenu, maskVoxels, openPhantom, pixelAt } from './helpers';
 
 test('empty state offers to open an image or join a room', async ({ page }) => {
   await page.goto('/');
@@ -389,4 +389,55 @@ test('a mask saved as DICOM SEG reopens with the same voxels and names', async (
     return Array.from(window.__w.session.getMask().data as Uint8Array).join('');
   });
   expect(after).toBe(before);
+});
+
+test('Erase all empties every segment after a confirm, keeps the rows, and Undo brings it all back', async ({ page }) => {
+  await openPhantom(page);
+  const one = await maskVoxels(page, 1);
+  const two = await maskVoxels(page, 2);
+  const confirm = page.getByRole('dialog', { name: 'Erase the whole mask?' });
+
+  // Cancel leaves the mask as it is.
+  await (await maskMenu(page)).getByRole('menuitem', { name: 'Erase all…' }).click();
+  await expect(confirm).toContainText('Every segment is emptied. The segments stay in the list.');
+  await expect(confirm).not.toContainText('Locked segments');
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await expect(confirm).toHaveCount(0);
+  expect(await maskVoxels(page)).toBe(one + two);
+
+  await (await maskMenu(page)).getByRole('menuitem', { name: 'Erase all…' }).click();
+  await confirm.getByRole('button', { name: 'Erase', exact: true }).click();
+  await expect.poll(() => maskVoxels(page)).toBe(0);
+  await expect(page.locator('.segrow')).toHaveCount(2);
+  const toast = page.locator('.toast').filter({ hasText: 'Mask erased' });
+  await expect(toast).toBeVisible();
+
+  // An empty mask has nothing to erase.
+  const item = (await maskMenu(page)).getByRole('menuitem', { name: 'Erase all…' });
+  await expect(item).toBeDisabled();
+  await expect(item).toHaveAttribute('title', 'The mask is empty.');
+  await page.keyboard.press('Escape');
+
+  // One step back.
+  await toast.getByRole('button', { name: 'Undo' }).click();
+  await expect.poll(() => maskVoxels(page, 1)).toBe(one);
+  expect(await maskVoxels(page, 2)).toBe(two);
+});
+
+test('Erase all keeps the voxels of a locked segment, and says so', async ({ page }) => {
+  await openPhantom(page);
+  const one = await maskVoxels(page, 1);
+  await page.locator('.segrow').first().hover();
+  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+
+  await (await maskMenu(page)).getByRole('menuitem', { name: 'Erase all…' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Erase the whole mask?' });
+  await expect(confirm).toContainText('Every segment is emptied. The segments stay in the list. Locked segments keep their voxels.');
+  await confirm.getByRole('button', { name: 'Erase', exact: true }).click();
+  await expect.poll(() => maskVoxels(page, 2)).toBe(0);
+  expect(await maskVoxels(page, 1)).toBe(one);
+  await expect(page.locator('.segrow')).toHaveCount(2);
+  await expect(page.locator('.toast').filter({ hasText: 'Erased the mask except Segment 1, which is locked' })).toBeVisible();
+  await page.keyboard.press('Control+z');
+  await expect.poll(() => maskVoxels(page, 2)).toBeGreaterThan(0);
 });

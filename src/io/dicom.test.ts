@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { deflateSync } from 'fflate';
 import { readVolume } from './index';
+import { openDicom } from './dicom';
 import { TS_EXPLICIT, TS_IMPLICIT, ascii, concat, dcmEl, dcmFile, dcmSeq, dcmSlice, encode, ramp, us, type SliceOpts } from './fixtures';
 
 // A 3 (columns) x 2 (rows) slice; slice z holds 100*z + 0..5 so that order and orientation show.
@@ -147,6 +148,13 @@ describe('DICOM transfer syntaxes', () => {
     const bytes = concat(plain.subarray(0, meta), deflateSync(plain.subarray(meta)));
     expect(Array.from(readVolume([{ name: 'd.dcm', bytes }]).data)).toEqual(ramp(6));
   });
+  it('stops unpacking deflated data at the most a file may unpack to', () => {
+    const plain = slice(0, { transferSyntax: '1.2.840.10008.1.2.1.99' }).bytes;
+    const meta = dcmFile('1.2.840.10008.1.2.1.99', new Uint8Array(0)).length;
+    // A few kilobytes that would unpack to 16 MB.
+    const bomb = concat(plain.subarray(0, meta), deflateSync(concat(plain.subarray(meta), new Uint8Array(16 << 20)), { level: 9 }));
+    expect(() => openDicom(bomb, 1 << 20)).toThrow('This image is too large to open.');
+  });
   it('explains that big-endian DICOM is not supported', () => {
     expect(() => readVolume([slice(0, { transferSyntax: '1.2.840.10008.1.2.2' })])).toThrow(/Big-endian DICOM is not supported/);
   });
@@ -235,6 +243,21 @@ describe('DICOM errors', () => {
   it('reports a DICOM file without an image', () => {
     const report = dcmFile(TS_EXPLICIT, dcmEl(0x00080060, 'CS', 'SR'));
     expect(() => readVolume([{ name: 'sr.dcm', bytes: report }])).toThrow(/no image/i);
+  });
+  it('reports more frames than a file of its frame size can really hold', () => {
+    const frames = 65_537;
+    const tiny = dcmFile(
+      TS_EXPLICIT,
+      concat(
+        dcmEl(0x00280002, 'US', us(1)),
+        dcmEl(0x00280008, 'IS', String(frames)),
+        dcmEl(0x00280010, 'US', us(1)),
+        dcmEl(0x00280011, 'US', us(1)),
+        dcmEl(0x00280100, 'US', us(8)),
+        dcmEl(0x7fe00010, 'OB', new Uint8Array(frames + 1)),
+      ),
+    );
+    expect(() => readVolume([{ name: 'tiny.dcm', bytes: tiny }])).toThrow('This DICOM file has too many frames to open. It may be damaged.');
   });
   it('reports slices of different sizes in one series', () => {
     const odd = slice(1, { rows: 1, cols: 2, pixels: encode([1, 2], 'uint16') });

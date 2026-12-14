@@ -1,13 +1,15 @@
 import { cutsWithOutline, ellipseOutline, rectangleOutline, thinOutline, type Point } from '../mask/scissors';
-import { cutOutline, editIslandAt, pickSegmentAt } from '../session';
+import { cutOutline, editIslandAt, pickSegmentAt, thresholdFromBox } from '../session';
 import { useStore, type ViewId } from '../state/store';
 import { windowFromBox } from '../windowing';
+import { boxUse } from './boxUse';
 import { isMac } from './common';
 
 /**
  * Presses on a slice view that the app handles itself, ahead of the viewer's tools:
  * Alt-click picks the segment under the cursor, the scissors' outline (freehand, erase
- * outside, all slices) is drawn here, and the Fill tool's island actions take a click.
+ * outside, all slices) is drawn here, the Fill tool's island actions take a click, and a box
+ * drawn with the main modifier sets the window or the threshold range.
  * The outline is drawn over the view in its own layer; the image is never redrawn for it.
  */
 
@@ -19,8 +21,8 @@ const SMALLEST = 3;
 
 interface Drag {
   pointer: number;
-  /** What the outline is for: a cut in the mask, or a box to take the window from. */
-  use: 'cut' | 'window';
+  /** What the outline is for: a cut in the mask, or a box to take the window or the threshold range from. */
+  use: 'cut' | 'window' | 'range';
   shape: 'rectangle' | 'circle' | 'freehand';
   /** In the view's own pixels, for the cut. */
   points: Point[];
@@ -86,10 +88,12 @@ export function attachMaskPointer(cell: HTMLElement, view: ViewId): () => void {
       pickSegmentAt(view, ...pointIn(e));
       return;
     }
-    // With the Window / Level tool, a box drawn with the main modifier held gives the window. Nothing is written.
-    if (s.tool === 'window' && (isMac ? e.metaKey : e.ctrlKey) && !e.shiftKey) {
+    // A box drawn with the main modifier held gives the window (Window / Level tool) or the
+    // threshold range (threshold brush). It is an outline only, and nothing is written.
+    const box = boxUse(s.tool, e, isMac);
+    if (box) {
       taken = true;
-      begin(e, 'window', 'rectangle');
+      begin(e, box, 'rectangle');
       return;
     }
     // A locked or hidden segment is refused, with the reason, by the cell itself.
@@ -134,8 +138,12 @@ export function attachMaskPointer(cell: HTMLElement, view: ViewId): () => void {
     const done = end()!;
     const xs = done.points.map((p) => p[0]);
     const ys = done.points.map((p) => p[1]);
+    const first: [number, number] = [...done.points[0]];
+    const last: [number, number] = [...done.points[done.points.length - 1]];
+    // A range box too small to tell is still passed on, so the annotator hears why nothing changed.
+    if (done.use === 'range') return thresholdFromBox(view, first, last);
     if (Math.max(...xs) - Math.min(...xs) < SMALLEST && Math.max(...ys) - Math.min(...ys) < SMALLEST) return;
-    if (done.use === 'window') windowFromBox(view, [...done.points[0]], [...done.points[done.points.length - 1]]);
+    if (done.use === 'window') windowFromBox(view, first, last);
     else void cutOutline(view, outlineOf(done));
   };
 

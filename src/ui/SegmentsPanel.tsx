@@ -6,6 +6,7 @@ import { SEGMENT_COLORS, SEGMENT_COLOR_NAMES, useStore } from '../state/store';
 import { formatVolume } from '../mask/ops';
 import {
   addSegment,
+  addSegmentFromSet,
   addSegmentInto,
   clearSegment,
   deleteSegment,
@@ -23,6 +24,8 @@ import {
 import { Slider, useDismiss, useKeyHint } from './common';
 import { DatasetSection } from './DatasetSection';
 import { FilesSection } from './FilesSection';
+import { addMenu, closeAddMenu, openAddMenu, rowTip, useAddMenu, type AddItem } from './addMenu';
+import { menuKeys } from './menu';
 
 /** Operations that ask for one number first. */
 const AMOUNTS = {
@@ -143,6 +146,7 @@ function Row({ seg, active, isNew, picked }: { seg: SegmentInfo; active: boolean
   const [anchor, setAnchor] = useState<React.CSSProperties>({});
   const volume = useStore((s) => s.stats[seg.index]?.volumeMl ?? 0);
   const canCombine = useStore((s) => s.segments.length > 1);
+  const tip = useStore((s) => rowTip(seg, s.pancreasSet));
   const rowRef = useRef<HTMLDivElement>(null);
   // The button that opened the menu or the palette, so Esc can hand focus back to it.
   const opener = useRef<'more' | 'swatch'>('more');
@@ -247,7 +251,7 @@ function Row({ seg, active, isNew, picked }: { seg: SegmentInfo; active: boolean
           }}
         />
       ) : (
-        <span className="name" title={seg.name} onDoubleClick={() => setRenaming(true)}>
+        <span className="name" title={tip} onDoubleClick={() => setRenaming(true)}>
           {seg.name}
         </span>
       )}
@@ -389,6 +393,121 @@ function Row({ seg, active, isNew, picked }: { seg: SegmentInfo; active: boolean
   );
 }
 
+/**
+ * `Add segment`. With the pancreas and lesions set it opens a menu of what can be added: the
+ * missing rows among 1 to 4, the lesion types, and `New segment`, each with its value at the
+ * right. Arrows and Enter choose, Esc closes and gives focus back to the button.
+ */
+function AddSegmentButton({ tip }: { tip: string }) {
+  const pancreas = useStore((s) => s.pancreasSet);
+  const listed = useStore((s) => s.segments).map((x) => x.index);
+  const open = useAddMenu((s) => s.open) && pancreas;
+  const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<React.CSSProperties>({});
+  const close = useCallback(() => closeAddMenu(), []);
+  const ref = useDismiss<HTMLSpanElement>(open, close, () => button.current);
+  // The menu is only for the set; a case without it closes one left open.
+  useEffect(() => {
+    if (!pancreas) closeAddMenu();
+  }, [pancreas]);
+  // Below the button, or above it when only there it fits, its right edge on the button's. Every
+  // item stays between the top bar and the status bar, scrolling inside if it must. Focus goes to the first item.
+  useLayoutEffect(() => {
+    const el = menu.current;
+    const at = button.current;
+    if (!open || !at || !el) return;
+    const fit = () => {
+      const r = at.getBoundingClientRect();
+      const lo = (at.closest('.panel')?.getBoundingClientRect().top ?? 0) + 4;
+      const hi = (document.querySelector('.status')?.getBoundingClientRect().top ?? window.innerHeight) - 4;
+      el.style.maxHeight = '';
+      const h = el.offsetHeight;
+      const above = r.top - 4 - h;
+      const next = placeMenu(r.bottom + 4 + h <= hi || above < lo ? r.bottom + 4 : above, h, lo, hi);
+      el.style.maxHeight = `${next.maxHeight}px`;
+      setPlace({ position: 'fixed', top: next.top, right: Math.max(8, window.innerWidth - r.right), maxHeight: next.maxHeight, overflowY: 'auto' });
+    };
+    fit();
+    el.querySelector<HTMLElement>('button.item:not(:disabled)')?.focus();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [open]);
+  if (!pancreas) {
+    return (
+      <button className="iconbtn" aria-label="Add segment" data-tip={tip} data-tip-side="left" onClick={addSegment}>
+        <Plus size={16} />
+      </button>
+    );
+  }
+  const { base, lesions, fresh } = addMenu(listed);
+  /** Adds the row and closes. A choice made from the keyboard leaves the focus on `+`. */
+  const choose = (value: number) => (e: React.MouseEvent) => {
+    closeAddMenu();
+    addSegmentFromSet(value);
+    if (e.detail === 0) button.current?.focus();
+  };
+  const entry = (x: AddItem) => (
+    <button key={x.value} className="item" role="menuitem" aria-label={x.label} title={x.tip} onClick={choose(x.value)}>
+      <span>{x.name}</span>
+      <span className="wl">{x.value}</span>
+    </button>
+  );
+  return (
+    <span ref={ref} style={{ display: 'contents' }}>
+      <button
+        ref={button}
+        className="iconbtn"
+        aria-label="Add segment"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        data-on={open}
+        data-tip={tip}
+        data-tip-side="left"
+        onClick={() => (open ? closeAddMenu() : openAddMenu())}
+      >
+        <Plus size={16} />
+      </button>
+      {open && (
+        <div
+          className="menu"
+          role="menu"
+          aria-label="Add segment"
+          ref={menu}
+          style={place}
+          onKeyDown={(e) => {
+            // Tab leaves the menu, so it closes.
+            if (e.key === 'Tab') closeAddMenu();
+            else menuKeys(e);
+          }}
+        >
+          {base.map(entry)}
+          {base.length > 0 && lesions.length > 0 && <hr />}
+          {lesions.length > 0 && (
+            <>
+              <div className="title" id="add-lesion-types">
+                Lesion types
+              </div>
+              <div role="group" aria-labelledby="add-lesion-types">
+                {lesions.map(entry)}
+              </div>
+            </>
+          )}
+          {fresh && (
+            <>
+              {base.length + lesions.length > 0 && <hr />}
+              <button className="item" role="menuitem" aria-label={fresh.label} onClick={choose(fresh.value)}>
+                <span>{fresh.name}</span>
+                <span className="wl">{fresh.value}</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </span>
+  );
+}
+
 export function SegmentsPanel() {
   const segments = useStore((s) => s.segments);
   const active = useStore((s) => s.activeSegment);
@@ -398,6 +517,7 @@ export function SegmentsPanel() {
 
   const newSegment = useStore((s) => s.newSegment);
   const pickedSegment = useStore((s) => s.pickedSegment);
+  const pancreas = useStore((s) => s.pancreasSet);
 
   return (
     <aside className="panel" aria-label="Segments" data-tour="segments">
@@ -405,15 +525,13 @@ export function SegmentsPanel() {
       <FilesSection />
       <header>
         <span>Segments</span>
-        <button className="iconbtn" aria-label="Add segment" data-tip={`Add segment  ${key('segment.new')}`.trimEnd()} data-tip-side="left" onClick={addSegment}>
-          <Plus size={16} />
-        </button>
+        <AddSegmentButton tip={`Add segment  ${key('segment.new')}`.trimEnd()} />
       </header>
       <div className="seglist" role="listbox" aria-label="Segments">
         {segments.length === 0 ? (
           <div className="empty-note">
             <span>No segments yet.</span>
-            <button className="btn secondary" onClick={addSegment}>
+            <button className="btn secondary" onClick={pancreas ? openAddMenu : addSegment}>
               Add segment
             </button>
           </div>

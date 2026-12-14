@@ -1,7 +1,7 @@
 import { SEG_SOP_CLASS, cross, hasSegSopClass, openDicom, type DataSet, type Element, type Parser } from './dicom';
 import { baseName } from './names';
 import type { DicomSourceInfo, InputFile, VolumeData } from './types';
-import { IoError, concatBytes, geometryFromSteps, voxelCount } from './util';
+import { IoError, MAX_UNPACKED, checkFrames, concatBytes, geometryFromSteps, voxelCount } from './util';
 
 const EXPLICIT_LE = '1.2.840.10008.1.2.1';
 /** Identifies this writer in the file meta group (a UUID-derived UID, like every UID made here). */
@@ -96,6 +96,10 @@ function doubles(p: Parser, e: Element | undefined, count: number): number[] | u
   for (let i = 0; i < count; i++) out.push(dv.getFloat64(i * 8, true));
   return out.every(Number.isFinite) ? out : undefined;
 }
+
+/** Slices a segmentation may span whatever its number of frames: more than a thin-sliced whole-body CT has. */
+const MAX_SPARSE_SLICES = 4096;
+const TOO_MANY_SLICES = 'This DICOM segmentation spans too many slices to open. It may be damaged.';
 
 /** The exact grid this app stored when it wrote the file, if it is there and agrees with the standard attributes. */
 function privateGrid(p: Parser, ds: DataSet, orientation: number[], pixelSpacing: number[], positions: number[][]): Grid | undefined {
@@ -193,6 +197,7 @@ export function readDicomSeg(file: InputFile, reference?: VolumeData): VolumeDat
   const pixel = ds.get(0x7fe00010);
   if (!rows || !cols || !pixel) throw new IoError('This DICOM segmentation has no image in it.');
   const frames = Math.max(1, Math.floor(p.number(ds.get(0x00280008)) ?? 1));
+  checkFrames(frames, rows, cols);
   const bits = p.u16(ds.get(0x00280100)) ?? (type === 'BINARY' ? 1 : 8);
   if (bits !== 1 && bits !== 8) throw new IoError(`DICOM segmentations with ${bits} bits per pixel are not supported.`);
   const frameSize = rows * cols;
@@ -255,9 +260,14 @@ export function readDicomSeg(file: InputFile, reference?: VolumeData): VolumeDat
     privateGrid(p, ds, orientation, pixelSpacing, positions) ??
     frameGrid(orientation, pixelSpacing, positions, [stated(0x00180088), referenceGap, stated(0x00180050)]);
 
+  // The grid comes from the file, not from the pixel data: bound it before making room for it.
+  // A sparse segmentation may span many more slices than it has frames, so the floor is generous.
+  if (grid.slices > Math.max(MAX_SPARSE_SLICES, frames)) throw new IoError(TOO_MANY_SLICES);
   const highestNumber = frameSegment.reduce((a, b) => Math.max(a, b), 0);
   const count = voxelCount([cols, rows, grid.slices]);
-  const data = highestNumber > 255 ? new Uint16Array(count) : new Uint8Array(count);
+  const wide = highestNumber > 255;
+  if (count * (wide ? 2 : 1) > MAX_UNPACKED) throw new IoError('This image is too large to open.');
+  const data = wide ? new Uint16Array(count) : new Uint8Array(count);
   const packed = p.b.subarray(pixel.off, pixel.off + pixel.len);
   // Lower segment numbers first, so that where segments overlap the higher number is what remains.
   const order = frameSegment.map((_, f) => f).sort((a, b) => frameSegment[a] - frameSegment[b] || a - b);

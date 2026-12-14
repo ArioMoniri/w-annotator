@@ -82,7 +82,8 @@ The relay prints one line when it starts and nothing afterwards.
 | Members per room | 16 |
 | Per connection | 200 messages/s and 20 MiB/s; over that it is closed with 4429 |
 | Per room | 800 frames/s and 80 MiB/s; over that frames are dropped |
-| Outbound queue per connection | 16 MiB or 4096 messages; a member that falls behind is closed with 4002 and catches up by sequence number. From half full, file frames from other members are refused (`busy`) |
+| Slice request | 4 KiB, header included; a larger one is refused (`too-large`) |
+| Outbound queue per connection | 16 MiB or 4096 messages; a member that falls behind is closed with 4002 and catches up by sequence number. From half full, file frames from other members, and a guest's edits for the host, are refused (`busy`) |
 | New TCP connection | 10 s to send a whole request; at most 8256 open at once (twice the connection limit plus 64) |
 | Invites per room | 64; default 24 h and single use, at most 7 days |
 | Wrong invite proofs | 5, then that invite is locked for 10 minutes |
@@ -98,13 +99,15 @@ Anyone who can reach the relay can create a room. Until admin controls exist (ph
 `src-tauri` runs the same crate for LAN hosting. `w_relay::serve(listener, shutdown)` is unchanged. For v2 the host app can use:
 
 ```rust
-let relay = w_relay::Relay::new(w_relay::RelayConfig::embedded()); // 8 rooms, 128 connections
+let relay = w_relay::Relay::new(w_relay::RelayConfig::embedded()); // 8 rooms, 128 connections, rooms made from this computer only
 let handle = relay.clone();
 tokio::spawn(async move { relay.serve(listener, shutdown).await });
 handle.stats();                 // rooms and connections, for a status line
 handle.rooms();                 // id, type, members, online, head — no keys
 handle.delete_room("K7Q2M9XA4TDP");
 ```
+
+The embedded relay sets `local_create_only`: a room can be made only by a connection from this computer (the host app always connects over `127.0.0.1`). Anyone else on the network can join with an invite but cannot make rooms, so nobody can fill the relay and keep the host from hosting. A room server leaves it off.
 
 Nothing in the embedded relay needs a disk.
 

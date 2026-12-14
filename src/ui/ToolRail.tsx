@@ -5,17 +5,17 @@ import { redo, setTool, undo } from '../session';
 import { formatCombo, useShortcuts, type ActionId } from '../state/shortcuts';
 import { isMac } from './common';
 
-export const TOOLS: { id: ToolId; name: string; key: string; icon: ReactNode }[] = [
-  { id: 'crosshair', name: 'Crosshair', key: 'C', icon: <Crosshair size={18} strokeWidth={1.5} /> },
-  { id: 'pan', name: 'Pan', key: 'H', icon: <Hand size={18} strokeWidth={1.5} /> },
-  { id: 'zoom', name: 'Zoom', key: 'Z', icon: <ZoomIn size={18} strokeWidth={1.5} /> },
-  { id: 'window', name: 'Window / Level', key: 'W', icon: <Contrast size={18} strokeWidth={1.5} /> },
-  { id: 'measure', name: 'Ruler', key: 'R', icon: <Ruler size={18} strokeWidth={1.5} /> },
-  { id: 'brush', name: 'Brush', key: 'B', icon: <Brush size={18} strokeWidth={1.5} /> },
-  { id: 'eraser', name: 'Eraser', key: 'E', icon: <Eraser size={18} strokeWidth={1.5} /> },
-  { id: 'threshold', name: 'Threshold brush', key: 'T', icon: <Blend size={18} strokeWidth={1.5} /> },
-  { id: 'scissors', name: 'Scissors', key: 'S', icon: <Scissors size={18} strokeWidth={1.5} /> },
-  { id: 'fill', name: 'Fill', key: 'F', icon: <PaintBucket size={18} strokeWidth={1.5} /> },
+export const TOOLS: { id: ToolId; name: string; icon: ReactNode }[] = [
+  { id: 'crosshair', name: 'Crosshair', icon: <Crosshair size={18} strokeWidth={1.5} /> },
+  { id: 'pan', name: 'Pan', icon: <Hand size={18} strokeWidth={1.5} /> },
+  { id: 'zoom', name: 'Zoom', icon: <ZoomIn size={18} strokeWidth={1.5} /> },
+  { id: 'window', name: 'Window / Level', icon: <Contrast size={18} strokeWidth={1.5} /> },
+  { id: 'measure', name: 'Ruler', icon: <Ruler size={18} strokeWidth={1.5} /> },
+  { id: 'brush', name: 'Brush', icon: <Brush size={18} strokeWidth={1.5} /> },
+  { id: 'eraser', name: 'Eraser', icon: <Eraser size={18} strokeWidth={1.5} /> },
+  { id: 'threshold', name: 'Threshold brush', icon: <Blend size={18} strokeWidth={1.5} /> },
+  { id: 'scissors', name: 'Scissors', icon: <Scissors size={18} strokeWidth={1.5} /> },
+  { id: 'fill', name: 'Fill', icon: <PaintBucket size={18} strokeWidth={1.5} /> },
 ];
 
 export function ToolRail() {

@@ -294,6 +294,20 @@ describe('RoomClient', () => {
     expect(ev.onEnded).not.toHaveBeenCalled();
   });
 
+  it('never sends a frame larger than the room server takes, which would end the connection', () => {
+    const client = new RoomClient('ws://relay.test', ROOM, guestSeed, { t: 'auth' }, new Uint8Array(32).fill(1), events(), { kind: 'host-view', host: false });
+    client.connect();
+    const socket = FakeSocket.made[0];
+    socket.open();
+    socket.say({ t: 'hello', nonce: NONCE, limits: { maxMessage: 4096, messagesPerSec: 200, bytesPerSec: 20 << 20 } });
+    socket.say(welcome);
+    expect(client.sendFrame(FrameKind.Patch, { c: 1 }, new Uint8Array(5000))).toBe(false);
+    expect(client.sendFrame(FrameKind.Patch, { c: 2 }, new Uint8Array(3000))).toBe(true);
+    const frames = socket.sent.filter((x): x is Uint8Array => typeof x !== 'string');
+    expect(frames).toHaveLength(1);
+    expect(frames[0].length).toBeLessThanOrEqual(4096);
+  });
+
   it('asks the server nothing before it has signed in', async () => {
     const client = new RoomClient('ws://relay.test', ROOM, guestSeed, { t: 'auth' }, new Uint8Array(32).fill(1), events(), { kind: 'host-view', host: false });
     client.connect();

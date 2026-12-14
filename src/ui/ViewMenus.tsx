@@ -6,26 +6,12 @@ import { fitAll } from '../viewer/engine';
 import { PRESET_MAX, PRESET_NAME_MAX, formatWindow, matchChoice, presetNameError, windowChoices, windowSetFor, type WindowChoice } from '../viewer/window';
 import { applyWindowChoice, removeWindowPreset, saveWindowPreset, setWindowSet, zoomActive, zoomActualSize } from '../windowing';
 import { Choice, Modal, useDismiss, useKeyHint } from './common';
+import { menuKeys } from './menu';
 
 /**
  * The window and zoom read-outs of the status bar. Each is a button that opens a small
  * menu above it, so both can be changed with any tool selected, by mouse or keyboard.
  */
-
-/** Arrow keys move through a menu's items. Keys pressed in a menu are not tool shortcuts. */
-function menuKeys(e: React.KeyboardEvent<HTMLDivElement>): void {
-  if (e.ctrlKey || e.metaKey) return;
-  // Esc is handled where the menu is dismissed; everything else stays in the menu.
-  if (e.key !== 'Escape') e.stopPropagation();
-  const move = { ArrowDown: 1, ArrowUp: -1, Home: 0, End: 0 }[e.key];
-  if (move === undefined) return;
-  e.preventDefault();
-  const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled)'));
-  if (items.length === 0) return;
-  const at = items.indexOf(document.activeElement as HTMLElement);
-  const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (at + move + items.length) % items.length;
-  items[next].focus();
-}
 
 /** Opening, closing and placing a menu above a status bar button. */
 function useStatusMenu() {

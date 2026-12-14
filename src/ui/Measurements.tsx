@@ -1,14 +1,16 @@
 import { X } from 'lucide-react';
 import { formatValue, formatVolume } from '../mask/ops';
 import { copyMeasurements } from '../session';
-import { set, useStore } from '../state/store';
+import { effectiveCt, set, useStore } from '../state/store';
 import { Modal } from './common';
+import { measureCopy } from './measures';
 
-/** Volume and image values per segment. The image's unit is not known, so values carry none. */
+/** Volume and image values per segment. On a CT the values are in HU; otherwise their unit is not known, so they carry none. */
 export function MeasurementsSheet() {
   const open = useStore((s) => s.measurementsOpen);
   const segments = useStore((s) => s.segments);
   const stats = useStore((s) => s.stats);
+  const copy = measureCopy(useStore(effectiveCt));
   if (!open) return null;
   const close = () => set({ measurementsOpen: false });
   return (
@@ -26,7 +28,7 @@ export function MeasurementsSheet() {
               <th scope="col">Segment</th>
               <th scope="col">Volume</th>
               <th scope="col">Voxels</th>
-              <th scope="col">Mean ± SD</th>
+              <th scope="col">{copy.mean}</th>
               <th scope="col">Min</th>
               <th scope="col">Max</th>
             </tr>
@@ -54,7 +56,7 @@ export function MeasurementsSheet() {
           </tbody>
         </table>
       )}
-      <p className="measures-note">Mean, SD, min and max are the image values inside each segment.</p>
+      <p className="measures-note">{copy.note}</p>
       <div className="footer">
         <button className="btn secondary lg" disabled={segments.length === 0} onClick={() => void copyMeasurements()}>
           Copy as CSV

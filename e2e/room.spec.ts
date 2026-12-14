@@ -8,6 +8,7 @@ import {
   joinRoom,
   jumpToVoxel,
   maskDump,
+  maskMenu,
   maskVoxels,
   openPhantom,
   pixelAt,
@@ -99,6 +100,30 @@ test('two people edit the same mask in a shared-copy room', async ({ browser }) 
   // The guest keeps their copy.
   await expect(guest.locator('[data-view="axial"] canvas').first()).toBeVisible();
   expect(await maskVoxels(guest)).toBe(afterHost);
+});
+
+test('Erase all in a shared-copy room reaches the other person, and so does its Undo', async ({ browser }) => {
+  const host = await person(browser);
+  const guest = await person(browser);
+  await openPhantom(host);
+  const link = await startRoom(host, 'Mina');
+  await joinRoom(guest, 'Ario', link);
+  await expect(guest.locator('.segrow')).toHaveCount(2);
+  const before = await maskVoxels(host);
+  await expect.poll(() => maskVoxels(guest)).toBe(before);
+
+  await (await maskMenu(host)).getByRole('menuitem', { name: 'Erase all…' }).click();
+  const confirm = host.getByRole('dialog', { name: 'Erase the whole mask?' });
+  await expect(confirm).toContainText('Every segment is emptied. The segments stay in the list. Everyone in the room sees it.');
+  await confirm.getByRole('button', { name: 'Erase', exact: true }).click();
+  await expect.poll(() => maskVoxels(host)).toBe(0);
+  await expect.poll(() => maskVoxels(guest)).toBe(0);
+  // The rows stay, for everyone.
+  await expect(guest.locator('.segrow')).toHaveCount(2);
+
+  await host.keyboard.press('Control+z');
+  await expect.poll(() => maskVoxels(guest)).toBe(before);
+  await expect.poll(async () => (await maskDump(host)) === (await maskDump(guest))).toBe(true);
 });
 
 test('masks converge after two people paint over each other at once', async ({ browser }) => {
@@ -452,6 +477,22 @@ test('a view-through-host guest sees and edits without receiving the files', asy
   expect(traffic.kinds[4] ?? 0).toBe(0);
   expect(traffic.kinds[7]).toBeGreaterThan(0);
   expect(traffic.bytes).toBeLessThan((48 * 48 * 48 * 2) / 2);
+});
+
+test('a view-through-host guest sees Erase all switched off, and why', async ({ browser }) => {
+  const host = await person(browser);
+  const guest = await person(browser);
+  await openPhantom(host);
+  const link = await startRoom(host, 'Mina', 'View through my computer');
+  await joinRoom(guest, 'Ario', link);
+  await expect(guest.locator('.segrow')).toHaveCount(2);
+  const before = await maskVoxels(host);
+
+  const item = (await maskMenu(guest)).getByRole('menuitem', { name: 'Erase all…' });
+  await expect(item).toBeDisabled();
+  await expect(item).toHaveAttribute('title', "This works on the whole mask, which stays on the host's computer.");
+  await guest.keyboard.press('Escape');
+  expect(await maskVoxels(host)).toBe(before);
 });
 
 test('a view-through-host guest is dropped and wiped when the host leaves', async ({ browser }) => {

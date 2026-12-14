@@ -9,7 +9,7 @@ import {
   concatBytes,
   decodeScalars,
   findDataFile,
-  inflateAny,
+  inflateUpTo,
   latin1,
   littleEndianBytes,
   parseNumbers,
@@ -131,7 +131,7 @@ export function readMetaImage(file: InputFile, files: InputFile[]): VolumeData {
   if (headerSize > 0) raw = raw.subarray(Math.min(headerSize, raw.length));
   if (compressed) {
     const size = Number(get('compresseddatasize'));
-    raw = inflateAny(size > 0 && size <= raw.length ? raw.subarray(0, size) : raw);
+    raw = inflateUpTo(size > 0 && size <= raw.length ? raw.subarray(0, size) : raw, need);
   } else if (headerSize === -1 && raw.length > need) {
     raw = raw.subarray(raw.length - need);
   }

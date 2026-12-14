@@ -21,6 +21,8 @@ export const ACTIONS = [
   { id: 'segment.previous', label: 'Previous segment', group: 'Segments', key: ',' },
   { id: 'mask.outline', label: 'Outline only', group: 'Segments', key: 'o' },
   { id: 'mask.toggle', label: 'Hide or show the mask', group: 'Segments', key: 'x' },
+  // Destructive and asked about first, so it has no key until one is chosen.
+  { id: 'mask.eraseAll', label: 'Erase all', group: 'Segments', key: '' },
   { id: 'window.next', label: 'Next window preset', group: 'View and file', key: 'p' },
   { id: 'window.previous', label: 'Previous window preset', group: 'View and file', key: 'shift+p' },
   { id: 'window.brighter', label: 'Brighter', group: 'View and file', key: 'shift+arrowup' },

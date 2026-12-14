@@ -3,10 +3,10 @@ import type { Role, RoomKind, SegmentInfo } from '../collab/protocol';
 import type { SegmentStats } from '../mask/ops';
 import type { MaskRow } from '../mask/collection';
 import type { Dataset, StartFrom } from '../dataset/layout';
-import type { CaseProgress } from '../dataset/progress';
+import type { CaseProgress, LabelSet } from '../dataset/progress';
 import type { PaintOver } from '../mask/paintOver';
 import type { ScissorsAction, ScissorsDepth, ScissorsShape } from '../mask/scissors';
-import type { MrWindows, Voi, WindowSet } from '../viewer/window';
+import { isCt, type MrWindows, type Voi, type WindowSet } from '../viewer/window';
 import type { UpdateStatus, Updater } from '../updates';
 
 export type ToolId =
@@ -121,8 +121,9 @@ interface State {
   /**
    * A dataset folder being worked through, case by case. `current` is the case on screen, if any;
    * `output` the name of the folder finished masks are saved into, and `progress` what is done there.
+   * `labels` is where segment names come from: the label files, or the pancreas and lesions set.
    */
-  dataset: (Dataset & { current: string | null; start: StartFrom; output: string | null; progress: Record<string, CaseProgress> }) | null;
+  dataset: (Dataset & { current: string | null; start: StartFrom; labels: LabelSet; output: string | null; progress: Record<string, CaseProgress> }) | null;
   /** Name, unsaved state and segments below are those of the active mask. */
   maskName: string | null;
   dirty: boolean;
@@ -157,6 +158,8 @@ interface State {
 
   segments: SegmentInfo[];
   activeSegment: number;
+  /** The case on screen uses the pancreas and lesions names, so adding a segment picks from that set. */
+  pancreasSet: boolean;
   opacity: number;
   outlineOnly: boolean;
   /** The whole mask is off, fill and outline. Opacity and each segment's own setting are kept. */
@@ -228,6 +231,7 @@ export const useStore = create<State>(() => ({
 
   segments: [],
   activeSegment: 0,
+  pancreasSet: false,
   opacity: 0.5,
   outlineOnly: false,
   maskHidden: false,
@@ -345,6 +349,14 @@ export function holdToast(id: number, why: Hold, on: boolean): void {
 export function dropToastActions(stale: (action: NonNullable<Toast['action']>) => boolean): void {
   if (!get().toasts.some((t) => t.action && stale(t.action))) return;
   set((s) => ({ toasts: s.toasts.map((t) => (t.action && stale(t.action) ? { ...t, action: undefined } : t)) }));
+}
+
+/**
+ * Whether CT rules (HU, the CT threshold and window) apply to the open image: the preset
+ * list the user chose, or else the guess from its values. Pictures seen through the host never are.
+ */
+export function effectiveCt(s: Pick<State, 'image' | 'windowSet'>): boolean {
+  return !!s.image && isCt(s.image, s.windowSet);
 }
 
 export function activeSegmentInfo(s: State): SegmentInfo | undefined {

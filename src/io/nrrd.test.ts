@@ -133,6 +133,31 @@ describe('NRRD data', () => {
     expect(Array.from(read('a.nrrd', nrrd([...BASIC, 'byte skip: -1'], padded)).data)).toEqual(ramp(12));
   });
 
+  it('honours byte skip inside gzip data and line skip before it', () => {
+    const gz = gzipSync(concat(ascii('JUNK!'), data12));
+    expect(Array.from(read('a.nrrd', nrrd([...BASIC.slice(0, 4), 'encoding: gzip', 'byte skip: 5'], gz)).data)).toEqual(ramp(12));
+    const lines = concat(ascii('one\ntwo\n'), data12);
+    expect(Array.from(read('a.nrrd', nrrd([...BASIC, 'line skip: 2'], lines)).data)).toEqual(ramp(12));
+  });
+
+  it('takes the last bytes of gzip data for a byte skip of -1, once it is all unpacked', () => {
+    const gz = gzipSync(concat(ascii('PADDING'), data12));
+    expect(Array.from(read('a.nrrd', nrrd([...BASIC.slice(0, 4), 'encoding: gzip', 'byte skip: -1'], gz)).data)).toEqual(ramp(12));
+  });
+
+  it('keeps gzip data followed by bytes that are not gzip', () => {
+    const gz = concat(gzipSync(data12), new Uint8Array(512).fill(0x0a));
+    expect(Array.from(read('a.nrrd', nrrd([...BASIC.slice(0, 4), 'encoding: gzip'], gz)).data)).toEqual(ramp(12));
+  });
+
+  it('unpacks gzip data into a buffer of the image size, however much the data would unpack to', () => {
+    // A few kilobytes that would unpack to 16 MB, behind a header for a 12-voxel image.
+    const bomb = gzipSync(concat(data12, new Uint8Array(16 << 20)), { level: 9 });
+    const v = read('a.nrrd', nrrd([...BASIC.slice(0, 4), 'encoding: gzip'], bomb));
+    expect(Array.from(v.data)).toEqual(ramp(12));
+    expect(v.data.buffer.byteLength).toBe(data12.length);
+  });
+
   it('ignores comments, key/value pairs and Windows line endings', () => {
     const bytes = concat(
       ascii('NRRD0005\r\n# a comment\r\ntype: short\r\ndimension: 3\r\nsizes: 3 2 2\r\nendian: little\r\nencoding: raw\r\nfoo:=bar\r\n\r\n'),
@@ -225,6 +250,21 @@ describe('NRRD errors', () => {
     expect(() => read('a.nrrd', nrrd(['type: block', 'dimension: 3', 'sizes: 1 1 1', 'encoding: raw'], data12))).toThrow(/block/);
     expect(() => read('a.nrrd', nrrd(['type: short', 'encoding: raw'], data12))).toThrow(/not a valid NRRD/);
     expect(() => read('a.nrrd', ascii('garbage'))).toThrow(/not a valid NRRD/);
+  });
+  it('reports a line skip or byte skip that is not a usable whole number', () => {
+    for (const value of ['-1', '2.5', 'two', '1e400']) {
+      expect(() => read('a.nrrd', nrrd([...BASIC, `line skip: ${value}`], data12))).toThrow(
+        'This NRRD file has an invalid line skip and cannot be read.',
+      );
+    }
+    for (const value of ['-2', '2.5', 'two', '1e400']) {
+      expect(() => read('a.nrrd', nrrd([...BASIC, `byte skip: ${value}`], data12))).toThrow(
+        'This NRRD file has an invalid byte skip and cannot be read.',
+      );
+    }
+  });
+  it('stops a huge line skip at the end of the file', () => {
+    expect(() => read('a.nrrd', nrrd([...BASIC, 'line skip: 1000000000000'], data12))).toThrow(/incomplete or damaged/);
   });
   it('asks for the data file of a detached header', () => {
     expect(() => read('ct.nhdr', nrrd([...BASIC, 'data file: ct.raw']))).toThrow(/ct\.raw.*missing/);

@@ -5,12 +5,18 @@ import {
   PRESET_MAX,
   actualSizeFactor,
   boxValues,
+  CT_THRESHOLD,
   formatWindow,
+  isCt,
+  looksLikeCt,
   matchChoice,
   mrWindows,
   nudgeWindow,
   parseWindowPresets,
+  percentileRange,
   percentileWindow,
+  startThreshold,
+  startWindow,
   windowSetFor,
   presetNameError,
   sameWindow,
@@ -421,5 +427,111 @@ describe('an 8-bit picture of someone else\'s view', () => {
     expect(windowSetFor({ ct: true }, null)).toBe('ct');
     expect(windowSetFor({ ct: false }, null)).toBe('mr');
     expect(windowSetFor({ ct: false }, 'ct')).toBe('ct');
+  });
+});
+
+describe('a threshold range from the values under a box', () => {
+  it('spans the 5th to the 95th percentile', () => {
+    const values = Array.from({ length: 101 }, (_, i) => i * 2);
+    expect(percentileRange(values)).toEqual([10, 190]);
+  });
+  it('does not depend on the order of the values', () => {
+    const values = Array.from({ length: 40 }, (_, i) => (i * 17) % 40);
+    expect(percentileRange(values)).toEqual(percentileRange(Array.from({ length: 40 }, (_, i) => i)));
+  });
+  it('is not thrown by a few extreme values', () => {
+    const values = [...Array.from({ length: 98 }, (_, i) => 30 + (i % 20)), -1024, 3000];
+    const [lo, hi] = percentileRange(values)!;
+    expect(lo).toBeGreaterThanOrEqual(30);
+    expect(hi).toBeLessThanOrEqual(49);
+  });
+  it('gives nothing for fewer than 20 values', () => {
+    expect(percentileRange(Array.from({ length: 19 }, (_, i) => i))).toBeNull();
+    expect(percentileRange([])).toBeNull();
+    expect(percentileRange(Array.from({ length: 20 }, (_, i) => i))).not.toBeNull();
+  });
+  it('counts only values that are numbers', () => {
+    expect(percentileRange([...Array.from({ length: 19 }, (_, i) => i), NaN, Infinity])).toBeNull();
+  });
+  it('keeps a range for a flat region, lowest first', () => {
+    const [lo, hi] = percentileRange(new Array<number>(30).fill(40))!;
+    expect(lo).toBe(40);
+    expect(hi).toBeGreaterThanOrEqual(lo);
+  });
+  it('leaves the values as they were', () => {
+    const values = Int16Array.from({ length: 25 }, (_, i) => 25 - i);
+    percentileRange(values);
+    expect(Array.from(values)).toEqual(Array.from({ length: 25 }, (_, i) => 25 - i));
+  });
+});
+
+describe('telling a CT from its values', () => {
+  it('is CT when air and dense tissue are both there', () => {
+    expect(looksLikeCt([-1024, 1500])).toBe(true);
+    expect(looksLikeCt([-500, 301])).toBe(true);
+  });
+  it('is not CT for values with no air or nothing dense', () => {
+    expect(looksLikeCt([0, 4000])).toBe(false);
+    expect(looksLikeCt([-1024, 300])).toBe(false);
+    expect(looksLikeCt([-499, 2000])).toBe(false);
+  });
+  it('follows the list the user chose over the guess', () => {
+    expect(isCt({ ct: false }, 'ct')).toBe(true);
+    expect(isCt({ ct: true }, 'mr')).toBe(false);
+    expect(isCt({ ct: true }, null)).toBe(true);
+    expect(isCt({ ct: false }, null)).toBe(false);
+    expect(isCt({ ct: true, grey: true }, 'ct')).toBe(false);
+  });
+});
+
+describe('the threshold range an image opens with', () => {
+  const ctImage = { ct: true, range: [-1024, 3071] as [number, number], auto: { lower: -900, upper: 300 } };
+  const mrImage = { ct: false, range: [0, 1900] as [number, number], auto: { lower: 12, upper: 840 } };
+
+  it('is -20 to 250 HU on a CT', () => {
+    expect(CT_THRESHOLD).toEqual([-20, 250]);
+    expect(startThreshold(ctImage, null)).toEqual([-20, 250]);
+  });
+  it('keeps -20 to 250 inside the values of the image', () => {
+    expect(startThreshold({ ...ctImage, range: [0, 200] }, null)).toEqual([0, 200]);
+  });
+  it('keeps the last range when the last image and this one are both CT', () => {
+    expect(startThreshold(ctImage, { ct: true, threshold: [30, 180] })).toEqual([30, 180]);
+  });
+  it('clamps a kept range to the values of the new image', () => {
+    expect(startThreshold({ ...ctImage, range: [-1000, 150] }, { ct: true, threshold: [-1100, 180] })).toEqual([-1000, 150]);
+    expect(startThreshold({ ...ctImage, range: [-1000, 150] }, { ct: true, threshold: [400, 600] })).toEqual([150, 150]);
+  });
+  it('does not keep a range from an image that was not CT', () => {
+    expect(startThreshold(ctImage, { ct: false, threshold: [500, 900] })).toEqual([-20, 250]);
+  });
+  it('does not carry a CT range onto an image that is not CT', () => {
+    expect(startThreshold(mrImage, { ct: true, threshold: [30, 180] })).toEqual([426, 1900]);
+  });
+  it('starts other images at the middle of their auto window up to their top value', () => {
+    expect(startThreshold(mrImage, null)).toEqual([426, 1900]);
+    expect(startThreshold({ ...mrImage, range: [0, 1899.6] }, null)).toEqual([426, 1900]);
+  });
+  it('follows the modality it is given, not a guess of its own', () => {
+    expect(startThreshold({ ...mrImage, ct: true }, null)).toEqual([0, 250]);
+    expect(startThreshold({ ...ctImage, ct: false }, { ct: true, threshold: [30, 180] })).toEqual([-300, 3071]);
+  });
+});
+
+describe('the window an image opens with', () => {
+  const auto = { lower: 12, upper: 840 };
+  it('is soft tissue, -160 to 240, on a CT', () => {
+    expect(startWindow({ ct: true, auto }, null)).toEqual({ lower: -160, upper: 240 });
+  });
+  it('keeps the last window when the last image and this one are both CT', () => {
+    const narrow = toVoi(150, 65);
+    expect(startWindow({ ct: true, auto }, { ct: true, voi: narrow })).toEqual(narrow);
+  });
+  it('does not keep a window across a change of modality', () => {
+    expect(startWindow({ ct: true, auto }, { ct: false, voi: auto })).toEqual({ lower: -160, upper: 240 });
+    expect(startWindow({ ct: false, auto }, { ct: true, voi: toVoi(150, 65) })).toEqual(auto);
+  });
+  it('is the auto window on other images', () => {
+    expect(startWindow({ ct: false, auto }, null)).toEqual(auto);
   });
 });

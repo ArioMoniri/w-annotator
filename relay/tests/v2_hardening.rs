@@ -66,6 +66,9 @@ async fn a_replay_larger_than_the_queue_is_refused_not_fatal() {
             for _ in 0..50 {
                 guest.frame().await;
             }
+            // Stay under the per-connection rate (200 messages a second): on a
+            // fast machine the 200 frames, the pings and the sign-in went over it.
+            tokio::time::sleep(Duration::from_millis(300)).await;
         }
     }
     let reply = guest.request(json!({ "t": "replay", "after": 0 })).await;
@@ -241,4 +244,98 @@ async fn malformed_input_after_sign_in_is_survived() {
     guest.sync().await;
     host.sync().await;
     assert!(relay.http_get("/health").await.ends_with("ok"));
+}
+
+/// No app sends key frames from a guest in a view-through-host room, so the
+/// relay refuses them rather than queue them for the host, whatever their size.
+#[tokio::test]
+async fn a_guest_in_a_host_view_room_cannot_send_key_frames() {
+    let relay = TestRelay::start().await;
+    let mut host = relay.create(ROOM, "host-view").await;
+    let mut editor = host.invite(&relay, json!({ "role": "editor" })).await;
+    let mut viewer = host.invite(&relay, json!({ "role": "viewer" })).await;
+    host.drain().await;
+    editor.drain().await;
+    for guest in [&mut editor, &mut viewer] {
+        for to in [0, host.id] {
+            guest.send_frame(KEY, to, 7, &vec![1u8; 64 * 1024]).await;
+            let error = guest.text("error").await;
+            assert_eq!(error["code"], "forbidden", "{error}");
+            assert_eq!(error["kind"], KEY);
+        }
+    }
+    host.no_frames().await;
+    // The host still sends keys to a guest.
+    host.send_frame(KEY, viewer.id, 1, b"pairwise").await;
+    assert_eq!(viewer.frame().await.0.kind, KEY);
+}
+
+/// A slice request is a few dozen bytes. One much larger is refused, so a guest
+/// cannot use slice requests to fill the host's queue.
+#[tokio::test]
+async fn an_oversized_slice_request_is_refused() {
+    let relay = TestRelay::start().await;
+    let (mut host, mut guests) = relay.room(ROOM, "host-view", 1).await;
+    let guest = &mut guests[0];
+    guest
+        .send_frame(SLICE_REQUEST, 0, 1, &vec![0u8; 64 * 1024])
+        .await;
+    let error = guest.text("error").await;
+    assert_eq!(error["code"], "too-large", "{error}");
+    assert_eq!(error["kind"], SLICE_REQUEST);
+    host.no_frames().await;
+    // An ordinary one, sealed JSON of a few hundred bytes, still goes.
+    guest.send_frame(SLICE_REQUEST, 0, 2, &[3u8; 512]).await;
+    let (header, payload) = host.frame().await;
+    assert_eq!((header.kind, header.seq), (SLICE_REQUEST, 2));
+    assert_eq!(payload.len(), 512);
+}
+
+/// A guest's edits in a view-through-host room go to the host alone. A guest
+/// that sends them faster than the host can take them must not get the host
+/// closed as "too slow": past half the queue they are refused, and the guest is
+/// told, never dropped without a word.
+#[tokio::test]
+async fn flooding_the_host_with_edits_does_not_get_it_closed() {
+    let relay = TestRelay::with(|c| {
+        c.limits.queue_bytes = 4 * 1024 * 1024;
+    })
+    .await;
+    let (mut host, mut guests) = relay.room(ROOM, "host-view", 1).await;
+    let mut flooder = guests.remove(0);
+    // The host stops reading, as a slow connection would.
+    let edit = vec![7u8; 1024 * 1024];
+    let mut refused = 0;
+    for cid in 1..=48u64 {
+        let kind = if cid % 2 == 0 { PATCH } else { SEG_OP };
+        flooder.send_frame(kind, host.id, cid, &edit).await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    while let Ok(Some(Ok(msg))) =
+        tokio::time::timeout(Duration::from_millis(500), flooder.ws.next()).await
+    {
+        if let Message::Text(t) = msg {
+            let v: serde_json::Value = serde_json::from_str(t.as_str()).unwrap();
+            if v["t"] == "error" {
+                assert_eq!(v["code"], "busy", "{v}");
+                assert!(v["kind"] == PATCH || v["kind"] == SEG_OP, "{v}");
+                assert_eq!(v["to"], host.id);
+                refused += 1;
+            }
+        }
+    }
+    assert!(refused >= 6, "only {refused} edits were refused");
+
+    // The host reads again: it is still connected and got every edit that was not refused.
+    let mut edits = 0;
+    while edits + refused < 48 {
+        let (header, payload) = host.frame().await;
+        assert!(header.kind == PATCH || header.kind == SEG_OP);
+        assert_eq!(header.from, flooder.id);
+        assert_eq!(payload.len(), edit.len());
+        edits += 1;
+    }
+    assert!(edits >= 1, "{edits} edits");
+    host.sync().await;
+    flooder.sync().await;
 }

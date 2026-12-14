@@ -575,6 +575,62 @@ describe('readDicomSeg with files from other software', () => {
     const whole = handSeg({ frames, spacingBetweenSlices: 2 });
     expect(() => readDicomSeg(file(whole.subarray(0, whole.length - 6)))).toThrow(/incomplete or damaged/);
   });
+
+  const TOO_MANY_SLICES = 'This DICOM segmentation spans too many slices to open. It may be damaged.';
+
+  it('reports frames so far apart for their slice spacing that the grid would be huge', () => {
+    const apart = [
+      { segment: 1, position: [1, 2, 10], on: [0] },
+      { segment: 1, position: [1, 2, 1010], on: [1] },
+    ];
+    expect(() => readDicomSeg(file(handSeg({ frames: apart, spacingBetweenSlices: 0.01 })))).toThrow(TOO_MANY_SLICES);
+  });
+
+  it('reports a grid of this app whose slice count is far beyond its frames', () => {
+    const bytes = writeDicomSeg(obliqueMask(), { segments: SEGMENTS });
+    // The private slice count: tag (0099,1004), VR UL, length 4.
+    const at = bytes.findIndex((_, i) => [0x99, 0x00, 0x04, 0x10, 0x55, 0x4c, 0x04, 0x00].every((v, j) => bytes[i + j] === v));
+    expect(at).toBeGreaterThan(0);
+    new DataView(bytes.buffer, bytes.byteOffset).setUint32(at + 8, 100_000, true);
+    expect(() => readDicomSeg(file(bytes))).toThrow(TOO_MANY_SLICES);
+  });
+
+  it('still opens a sparse segmentation over a long, thinly sliced scan', () => {
+    const sparse = [
+      { segment: 1, position: [1, 2, 10], on: [0] },
+      { segment: 2, position: [1, 2, 10 + 2 * 4000], on: [1] },
+    ];
+    const v = readDicomSeg(file(handSeg({ frames: sparse, spacingBetweenSlices: 2 })));
+    expect(v.dims).toEqual([COLS, ROWS, 4001]);
+    expect(v.data[0]).toBe(1);
+    expect(v.data[4000 * COLS * ROWS + 1]).toBe(2);
+  });
+
+  it('reports more frames than a segmentation of its frame size can really hold', () => {
+    // 1 x 1 frames, one bit each, all on one shared position.
+    const count = 65_537;
+    const shared = concat(
+      dcmSeq(0x00209116, [dcmEl(0x00200037, 'DS', '1\\0\\0\\0\\1\\0')]),
+      dcmSeq(0x00289110, [dcmEl(0x00280030, 'DS', '0.9\\0.7')]),
+      dcmSeq(0x00209113, [dcmEl(0x00200032, 'DS', '1\\2\\10')]),
+      dcmSeq(0x0062000a, [dcmEl(0x0062000b, 'US', us(1))]),
+    );
+    const bytes = dcmFile(
+      TS_EXPLICIT,
+      concat(
+        dcmEl(0x00080016, 'UI', SEG_CLASS),
+        dcmEl(0x00280008, 'IS', String(count)),
+        dcmEl(0x00280010, 'US', us(1)),
+        dcmEl(0x00280011, 'US', us(1)),
+        dcmEl(0x00280100, 'US', us(1)),
+        dcmEl(0x00620001, 'CS', 'BINARY'),
+        dcmSeq(0x00620002, [concat(dcmEl(0x00620004, 'US', us(1)), dcmEl(0x00620005, 'LO', 'One'))]),
+        dcmSeq(0x52009229, [shared]),
+        dcmEl(0x7fe00010, 'OB', new Uint8Array(Math.ceil(count / 16) * 2)),
+      ),
+    );
+    expect(() => readDicomSeg(file(bytes))).toThrow('This DICOM file has too many frames to open. It may be damaged.');
+  });
 });
 
 describe('isDicomSeg', () => {

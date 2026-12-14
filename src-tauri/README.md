@@ -30,34 +30,33 @@ The web side can only touch paths the user chose in this run of the app:
 
 | How the path was chosen | Read | Write |
 | --- | --- | --- |
-| A file picked with `pick_open_paths`, or opened with the app from the system | yes | yes |
+| A file dropped on the window, opened with the app from the system or named on the command line | yes | no |
+| A file inside a folder picked with `pick_open_paths`, or dropped or opened with the app | yes | no |
 | A path picked with `pick_save_path` | yes | yes |
-| A file in the same folder as one of the above (a `.mhd` next to its `.raw`) | yes | no |
-| A file inside a folder picked with `pick_open_paths({ directory: true })` | yes | no |
-| Anything else | no | no |
+| A file directly inside a folder picked with `pick_output_folder` (not hidden) | yes | yes |
+| Anything else, including a file beside one of the above | no | no |
 
-Paths picked with the JavaScript dialog plugin (`open()` / `save()` from `@tauri-apps/plugin-dialog`) are **not** on this list, because the Rust side never sees them. Use the two `pick_*` commands below for anything you will pass to `read_file` or `write_file`.
+An image that was opened is never writable, so a mistake on the web side cannot overwrite the source scan. A `.mhd` header finds its `.raw` among the files it was opened with, never by being next to it on disk.
+
+The webview has no dialog permissions of its own (no `dialog:allow-open` or `dialog:allow-save`): every dialog goes through the `pick_*` commands below, which call the dialog plugin from Rust.
 
 Files and folders dropped on the window, opened with the app or named on the command line are on the list too: the Rust side records them when the system hands them over, and tells the web side with the `files-given` event (below). A dropped folder is readable like a picked one. The web side never makes a path readable by naming it.
 
 ### `pick_open_paths`
 
 ```ts
-type Filter = { name: string; extensions: string[] }; // extensions without the dot
-
 const paths = await invoke<string[]>('pick_open_paths', {
-  multiple: true,          // optional, default false
-  directory: false,        // optional, default false
-  title: 'Open volume',    // optional
-  filters: [{ name: 'Volumes', extensions: ['nii', 'gz', 'mha', 'mhd', 'nrrd', 'dcm'] }], // optional
+  title: 'Open dataset folder', // optional
 });
 ```
 
-Returns absolute paths; `[]` if the user cancelled. With `directory: true` the user picks one folder and the result is every file inside it, recursively and sorted (hidden files skipped, at most 20 000).
+The user picks one folder. Returns every file inside it, recursively and sorted (hidden files skipped, at most 20 000), as absolute paths; `[]` if the user cancelled. The files become readable, not writable. Other arguments, such as the older `directory: true`, are ignored; single files are not picked here.
 
 ### `pick_save_path`
 
 ```ts
+type Filter = { name: string; extensions: string[] }; // extensions without the dot
+
 const path = await invoke<string | null>('pick_save_path', {
   defaultName: 'mask.nii.gz', // optional
   title: 'Save mask',         // optional
@@ -176,7 +175,7 @@ const image = await invoke<ArrayBuffer>('recovery_image', { key });
 
 - `recovery_write` writes to a temporary file and moves it into place, so a crash cannot leave a half-written copy.
 - `savedAt` is the file's modification time in milliseconds since 1970.
-- `x-image-path` is kept (in `<key>.path`, beside the copy) only when the user chose that file in this run of the app, under the file access rule above; otherwise it is ignored. A write without the header keeps an earlier note. The path is used for one thing: `recovery_list` reports the file name as `imageName` while the file still exists, and `recovery_image` returns its bytes so the app can offer "Open {file name}". The path itself is never returned to the web side.
+- `x-image-path` is kept (in `<key>.path`, beside the copy) only when the user opened that image in this run of the app: a file dropped, opened with the app or named on the command line, or one inside a folder picked or dropped. A save target or a file in an output folder is not an image and is ignored, as is anything else. A write without the header keeps an earlier note. The path is used for one thing: `recovery_list` reports the file name as `imageName` while the file still exists, and `recovery_image` returns its bytes so the app can offer "Open {file name}". The path itself is never returned to the web side.
 - `recovery_image` rejects when no path was recorded or the file has moved. It gives read access to that one file only.
 - The web side decides when copies are written and removed (14 days, 5 images); see `src/mask/recovery.ts`.
 
@@ -190,7 +189,7 @@ const { port, addresses } = await invoke<{ port: number; addresses: string[] }>(
 // The host itself uses ws://127.0.0.1:<port>/v2/rooms/<ROOM>
 ```
 
-The web side always connects the host over `127.0.0.1`, so a firewall or network setting cannot keep the host out of its own room; the invite link carries `addresses[0]`. When `addresses` is empty the link falls back to `127.0.0.1` and the dialog says it only works on this computer (`../src/collab/hosting.ts`). The embedded relay speaks rooms protocol v2 only (`../docs/design/ROOMS-PROTOCOL.md`) and keeps its rooms in memory, so a room hosted here ends when the app closes.
+The web side always connects the host over `127.0.0.1`, so a firewall or network setting cannot keep the host out of its own room; the invite link carries `addresses[0]`. When `addresses` is empty the link falls back to `127.0.0.1` and the dialog says it only works on this computer (`../src/collab/hosting.ts`). The embedded relay speaks rooms protocol v2 only (`../docs/design/ROOMS-PROTOCOL.md`) and keeps its rooms in memory, so a room hosted here ends when the app closes. Only a connection from this computer can make a room on it; others on the network can only join with an invite.
 
 Starts the relay on `0.0.0.0`. If the port is taken, a free one is used, so always read `port` from the result. `addresses` holds this machine's IPv4 addresses on the network (no loopback), private ranges first; it can be empty when offline. Calling it again while hosting returns the running relay and ignores `port`. The relay protocol is in `../relay/README.md`.
 
@@ -229,14 +228,13 @@ Two commands serve the self-test: `selftest_enabled` returns whether `W_SELFTEST
 
 ## Plugins
 
-Used from JavaScript through their own packages; the capability file grants only these:
+Used from JavaScript through their own packages; the capability file grants only these. The dialog plugin is used only from Rust, so the webview gets no dialog permission.
 
 | Plugin | Granted | Use |
 | --- | --- | --- |
 | `@tauri-apps/plugin-updater` | `updater:default` | `check()`, `downloadAndInstall()` |
 | `@tauri-apps/plugin-process` | `process:allow-restart` | `relaunch()` after an update |
 | `@tauri-apps/plugin-opener` | `opener:allow-open-url`, scoped to `https://github.com/ArioMoniri/w-annotator/*` | `openUrl()` for the pre-filled issue form of "Report a problem"; no other URL and no file can be opened |
-| `@tauri-apps/plugin-dialog` | `dialog:allow-open`, `dialog:allow-save` | dialogs for paths that do not go through `read_file` / `write_file` |
 
 ## Notes
 

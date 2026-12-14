@@ -15,7 +15,8 @@ export type SegOp =
   /** View-through-host only: the host changed the window, so the pictures guests hold are out of date. */
   | { op: 'window'; voi?: [lower: number, upper: number] };
 
-const shared = ({ index, name, color, locked }: SegmentInfo): SharedSegment => ({ index, name, color, locked });
+/** What the room knows of a segment: whether it is shown stays with each person. */
+export const sharedSegment = ({ index, name, color, locked }: SegmentInfo): SharedSegment => ({ index, name, color, locked });
 const same = (a: SegmentInfo, b: SegmentInfo) => a.name === b.name && a.color === b.color && a.locked === b.locked;
 
 /** What to tell the room after the list went from `before` to `after`. */
@@ -25,7 +26,7 @@ export function segmentOps(before: SegmentInfo[], after: SegmentInfo[]): SegOp[]
   const ops: SegOp[] = [];
   for (const s of after) {
     const was = old.get(s.index);
-    if (!was || !same(was, s)) ops.push({ op: 'set', seg: shared(s) });
+    if (!was || !same(was, s)) ops.push({ op: 'set', seg: sharedSegment(s) });
   }
   for (const s of before) if (!kept.has(s.index)) ops.push({ op: 'del', index: s.index });
   return ops;

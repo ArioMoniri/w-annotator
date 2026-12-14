@@ -135,4 +135,14 @@ describe('maskName', () => {
     expect(maskName(ds.cases.find((c) => c.id === '10000_0002')!)).toBe('10000_0002.mha');
     expect(maskName(read(['imagesTr/a_0001_0000.nii.gz']).cases[0])).toBe('a_0001.nii.gz');
   });
+
+  it('uses the single-file form of a format the app cannot write as header and data', () => {
+    const name = (path: string) => maskName(read([path]).cases[0]);
+    expect(name('imagesTr/a_0001_0000.mhd')).toBe('a_0001.mha');
+    expect(name('imagesTr/a_0001_0000.MHD')).toBe('a_0001.mha');
+    expect(name('imagesTr/a_0001_0000.nhdr')).toBe('a_0001.nrrd');
+    expect(name('imagesTr/a_0001_0000.hdr')).toBe('a_0001.nii.gz');
+    expect(name('imagesTr/a_0001_0000.nii')).toBe('a_0001.nii');
+    expect(name('imagesTr/a_0001_0000.nrrd')).toBe('a_0001.nrrd');
+  });
 });

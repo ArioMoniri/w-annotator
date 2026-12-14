@@ -1,7 +1,7 @@
 //! One protocol v2 websocket connection: `hello`, the handshake, then a reader
 //! that feeds the room and a writer that drains this member's queue.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -72,7 +72,7 @@ pub(crate) async fn connect(
     upgrade
         .max_message_size(limits.max_message_bytes)
         .max_frame_size(limits.max_message_bytes)
-        .on_upgrade(move |socket| connection(state, room, socket, slot))
+        .on_upgrade(move |socket| connection(state, room, peer.ip(), socket, slot))
 }
 
 async fn refuse(mut socket: WebSocket, code: u16, reason: &'static str) {
@@ -214,7 +214,13 @@ pub(crate) fn parse_handshake(
     }
 }
 
-async fn connection(state: AppState, room_id: String, mut socket: WebSocket, _slot: Slot) {
+async fn connection(
+    state: AppState,
+    room_id: String,
+    peer: IpAddr,
+    mut socket: WebSocket,
+    _slot: Slot,
+) {
     let limits = &state.cfg.limits;
     let timing = &state.cfg.timing;
     let mut shutdown = state.shutdown.clone();
@@ -257,6 +263,14 @@ async fn connection(state: AppState, room_id: String, mut socket: WebSocket, _sl
         Ok(handshake) => handshake,
         Err((code, reason)) => return refuse(socket, code, reason).await,
     };
+    if matches!(handshake, Handshake::Create { .. }) && !state.cfg.may_create(peer) {
+        return refuse(
+            socket,
+            close::NOT_MEMBER,
+            "rooms are made on the host's computer",
+        )
+        .await;
+    }
 
     let (tx, rx) = mpsc::channel(limits.queue_messages);
     let ctl = Arc::new(ConnCtl::default());

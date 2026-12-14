@@ -12,7 +12,7 @@
 //! writes no logs.
 
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -54,6 +54,10 @@ pub struct RelayConfig {
     pub timing: Timing,
     /// Fault-injection hooks, for tests only. `None` in every real relay.
     pub faults: Option<Faults>,
+    /// Whether a room may be made only from this computer. Set for the relay
+    /// inside the desktop app, whose host always connects over loopback, so
+    /// nobody else on the network can fill it with rooms. Off for a room server.
+    pub local_create_only: bool,
 }
 
 impl RelayConfig {
@@ -63,7 +67,13 @@ impl RelayConfig {
         let mut config = RelayConfig::default();
         config.limits.max_rooms = 8;
         config.limits.max_connections = 128;
+        config.local_create_only = true;
         config
+    }
+
+    /// Whether a connection from `peer` may make a new room.
+    pub(crate) fn may_create(&self, peer: IpAddr) -> bool {
+        !self.local_create_only || peer.to_canonical().is_loopback()
     }
 }
 
@@ -274,4 +284,29 @@ async fn invite_page(Path(room): Path<String>) -> Response {
         INVITE_PAGE,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn the_embedded_relay_takes_new_rooms_only_from_this_computer() {
+        let embedded = RelayConfig::embedded();
+        assert!(embedded.may_create(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(embedded.may_create(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert!(embedded.may_create(IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped())));
+        let lan = Ipv4Addr::new(192, 168, 1, 20);
+        assert!(!embedded.may_create(IpAddr::V4(lan)));
+        assert!(!embedded.may_create(IpAddr::V6(lan.to_ipv6_mapped())));
+        assert!(!embedded.may_create("fe80::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_room_server_takes_new_rooms_from_anywhere() {
+        let server = RelayConfig::default();
+        assert!(server.may_create(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9))));
+        assert!(server.may_create(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    }
 }
