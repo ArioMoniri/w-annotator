@@ -628,6 +628,12 @@ test('a label numbered some other way keeps its own names and is not moved', asy
   await fakeOutputFolder(page, 'labels_corrected', presetFor('pancreas'));
   await openFolder(page, { path: pancreasFolder, then: 'choose' });
   await expect.poll(() => voxels(page, 3)).toBeGreaterThan(0);
+  // The first case was moved and says so. Close that, so what follows is about the second case
+  // (a slow browser still shows it when the second case opens).
+  const firstMoved = toastSaying(page, 'Moved Pancreas to Parenchyma');
+  await expect(firstMoved).toBeVisible();
+  await firstMoved.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(firstMoved).toHaveCount(0);
   await caseRow(page, 'p2_0001').click();
   await expect(rows(page).nth(0)).toContainText('p2_0001_0000');
   await expect(toastSaying(page, 'This label uses other numbers, so its own names are kept.')).toBeVisible();
