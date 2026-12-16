@@ -36,6 +36,14 @@ export interface Dataset {
   patients: DatasetPatient[];
 }
 
+/** A dataset as read from its paths, with where its case table is. */
+export interface DatasetLayout extends Dataset {
+  /** Path of the `cases.csv` directly in the dataset folder, when there is one. */
+  table?: string;
+  /** The image folder itself was picked, so a table in the folder above is out of reach. */
+  top: boolean;
+}
+
 /** Where a case starts: its own label, or the label of its patient's first scan that has one. */
 export type StartFrom = 'own' | 'first';
 
@@ -43,6 +51,10 @@ const NO_CASES = 'No images named like nnU-Net cases (case_0000.nii.gz) were fou
 const CHANNEL = /^(.+)_(\d{4})$/;
 const SCAN = /^(.+)_(\d+)$/;
 const LABELS_DIR = /^labels/i;
+/** The one table the app reads: the dataset's own list of cases. */
+const TABLE = 'cases.csv';
+/** A path from the desktop app, which names the whole path, not one inside the pick. */
+const ABSOLUTE = /^([a-z]:[\\/]|[\\/])/i;
 
 const parts = (path: string) => path.split(/[\\/]/);
 const isVolume = (path: string) => {
@@ -55,7 +67,7 @@ const isVolume = (path: string) => {
 const natural = new Intl.Collator('en', { numeric: true, sensitivity: 'base' }).compare;
 
 /** Reads the layout from the paths of every file in the folder. */
-export function readLayout(paths: readonly string[]): Dataset | { error: string } {
+export function readLayout(paths: readonly string[]): DatasetLayout | { error: string } {
   const images = new Map<string, { path: string; channel: string; channels: number; dir: string[] }>();
   const labels = new Map<string, string>();
   for (const path of paths) {
@@ -97,7 +109,25 @@ export function readLayout(paths: readonly string[]): Dataset | { error: string 
   // The folder above the image folder, or the image folder itself at the top.
   const dir = images.values().next().value!.dir;
   const name = dir.length >= 2 ? dir[dir.length - 2] : (dir[0] ?? '');
-  return { name, cases, patients };
+  const { table, top } = findTable(paths, dir);
+  return { name, cases, patients, ...(table ? { table } : {}), top };
+}
+
+/**
+ * The case table: `cases.csv`, in any case, directly in the dataset folder. That is the folder
+ * above the image folder, or the image folder itself when it is the top of the pick: a browser
+ * names paths from the picked folder, and on the desktop nothing outside the image folder was listed.
+ */
+function findTable(paths: readonly string[], dir: string[]): { table?: string; top: boolean } {
+  const key = (d: string[]) => d.join('/');
+  const inside = (path: string) => key(parts(path).slice(0, dir.length)) === key(dir) && parts(path).length > dir.length;
+  const top = dir.length < 2 || (ABSOLUTE.test(paths[0] ?? '') && paths.every(inside));
+  const home = key(top ? dir : dir.slice(0, -1));
+  const table = paths.find((path) => {
+    const p = parts(path);
+    return p[p.length - 1].toLowerCase() === TABLE && key(p.slice(0, -1)) === home;
+  });
+  return { ...(table ? { table } : {}), top };
 }
 
 /** The label a case starts from, or undefined for an empty mask. */

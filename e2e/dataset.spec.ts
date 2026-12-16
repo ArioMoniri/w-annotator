@@ -1,56 +1,16 @@
-import { errors, expect, test, type FileChooser, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { unzipSync } from 'fflate';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { drag, skipTour } from './helpers';
+import { drag, openPhantom, skipTour } from './helpers';
+import { CASES_CSV, N, ball, fakeOutputFolder, makeDataset, mha, scan, setFolder } from './datasetFixture';
 import { formatVoxels } from '../src/mask/ops';
 
 // Opening a folder has hung now and then in WebKit on CI, with nothing to show where.
 // On CI a failing test here keeps its trace (test-results/), which is uploaded. Not
 // locally: recording slows the first page of a cold dev server past the time limit.
 test.use({ trace: process.env.CI ? 'retain-on-failure' : 'off' });
-
-const N = 24;
-
-/** A MetaImage file: a header and the voxels after it. `names` go in the line the app writes segment names in. */
-function mha(data: Int16Array | Uint8Array, names?: Record<number, string>): Buffer {
-  const type = data instanceof Int16Array ? 'MET_SHORT' : 'MET_UCHAR';
-  const named = names ? `WAnnotatorLabels = ${JSON.stringify(names)}\n` : '';
-  const header = `ObjectType = Image\nNDims = 3\nTransformMatrix = 1 0 0 0 1 0 0 0 1\nOffset = 0 0 0\nDimSize = ${N} ${N} ${N}\nElementSpacing = 1 1 1\nElementType = ${type}\n${named}ElementDataFile = LOCAL\n`;
-  return Buffer.concat([Buffer.from(header, 'latin1'), Buffer.from(data.buffer)]);
-}
-
-const scan = () => {
-  const d = new Int16Array(N * N * N);
-  for (let i = 0; i < d.length; i++) d[i] = 100 + (i % 97) * 9;
-  return mha(d);
-};
-
-/** A ball of one label value, so the test can tell which label file was opened. */
-const ball = (value: number) => {
-  const d = new Uint8Array(N * N * N);
-  for (let z = 0; z < N; z++)
-    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (Math.hypot(x - 12, y - 12, z - 12) < 5) d[z * N * N + y * N + x] = value;
-  return mha(d);
-};
-
-/**
- * A small dataset in the PANTHER layout: patient p1 has two scans, each with its
- * own label (values 1 and 2); patient p2 has one scan and no label.
- */
-function makeDataset(): string {
-  const root = mkdtempSync(join(tmpdir(), 'w-dataset-'));
-  const ds = join(root, 'task1');
-  for (const d of ['ImagesTr', 'ImagesTr_unlabeled', 'LabelsTr']) mkdirSync(join(ds, d), { recursive: true });
-  writeFileSync(join(ds, 'ImagesTr', 'p1_0001_0000.mha'), scan());
-  writeFileSync(join(ds, 'ImagesTr_unlabeled', 'p1_0002_0000.mha'), scan());
-  writeFileSync(join(ds, 'ImagesTr', 'p2_0001_0000.mha'), scan());
-  writeFileSync(join(ds, 'LabelsTr', 'p1_0001.mha'), ball(1));
-  writeFileSync(join(ds, 'LabelsTr', 'p1_0002.mha'), ball(2));
-  writeFileSync(join(ds, 'dataset.json'), '{}');
-  return ds;
-}
 
 let folder = '';
 test.beforeAll(() => {
@@ -61,19 +21,6 @@ test.afterAll(() => {
 });
 
 const rows = (page: Page) => page.locator('.filerow');
-
-/**
- * Hands a folder to the picker. In WebKit, Playwright's folder upload now and
- * then never returns: it waits for the input's `input` event but starts
- * listening without waiting for the listener to be in place, so an early event
- * is missed (playwright-core 1.63, `_setInputFiles`). The wait is cut short
- * here; the checks after it then show whether the app got the folder.
- */
-async function setFolder(chooser: FileChooser, path: string): Promise<void> {
-  await chooser.setFiles(path, { timeout: 10_000 }).catch((err: unknown) => {
-    if (!(err instanceof errors.TimeoutError)) throw err;
-  });
-}
 
 /**
  * Voxels of `label` (any label when not given) in the mask on screen, or -1
@@ -190,45 +137,6 @@ test('closing the dataset keeps the case on screen', async ({ page }) => {
   // The case on screen stays open.
   await expect(rows(page).nth(0)).toContainText('p1_0001_0000');
 });
-
-/**
- * Stands in for the browser's folder picker (File System Access API), which a
- * test cannot click through. The folder lives in `window.__out`: its name, its
- * files, and whether the next pick is cancelled.
- */
-async function fakeOutputFolder(page: Page, name = 'labels_corrected', files: Record<string, number[]> = {}): Promise<void> {
-  await page.addInitScript(
-    ({ name, files }) => {
-      const st = { name, cancel: false, files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, new Uint8Array(v)])) as Record<string, Uint8Array> };
-      (window as unknown as { __out: typeof st }).__out = st;
-      (window as unknown as { showDirectoryPicker: unknown }).showDirectoryPicker = async () => {
-        if (st.cancel) throw new DOMException('cancelled', 'AbortError');
-        return {
-          name: st.name,
-          async *values() {
-            for (const n of Object.keys(st.files)) yield { kind: 'file', name: n };
-          },
-          async getFileHandle(n: string, opts?: { create?: boolean }) {
-            if (!(n in st.files) && !opts?.create) throw new DOMException('not found', 'NotFoundError');
-            return {
-              getFile: async () => new File([st.files[n] as BlobPart], n),
-              createWritable: async () => {
-                const parts: BlobPart[] = [];
-                return {
-                  write: async (b: BlobPart) => void parts.push(b),
-                  close: async () => {
-                    st.files[n] = new Uint8Array(await new Blob(parts).arrayBuffer());
-                  },
-                };
-              },
-            };
-          },
-        };
-      };
-    },
-    { name, files },
-  );
-}
 
 const written = (page: Page) => page.evaluate(() => Object.keys((window as unknown as { __out: { files: Record<string, Uint8Array> } }).__out.files).sort());
 const progress = (page: Page) =>
@@ -797,4 +705,359 @@ test('on a 1280 × 720 window, a group of many cases leaves Dataset, Files and t
   const box = (await menu.boundingBox())!;
   expect(box.y + box.height).toBeLessThanOrEqual(status.y);
   for (const item of await menu.getByRole('menuitem').all()) await expect(item).toBeInViewport({ ratio: 1 });
+});
+
+/* ───────────────────────── Case details and flags ───────────────────────── */
+
+const caseDetails = (page: Page) => page.getByRole('complementary', { name: 'Case details' });
+const flagButton = (page: Page) => caseDetails(page).getByRole('button', { name: 'Flag for discussion' });
+const noteField = (page: Page) => caseDetails(page).getByRole('textbox', { name: 'Note for the discussion' });
+const caseHead = (page: Page) => caseDetails(page).locator('.caseid');
+const caseStatus = (page: Page) => caseDetails(page).locator('.case-status');
+const listedNames = (page: Page) => caseDetails(page).locator('dt');
+
+type Flags = Record<string, { at: string; note?: string }>;
+/** The flags in the Save to folder's progress file, or undefined while it is not written yet (a poll throws no error then). */
+const flagsOf = (page: Page) =>
+  page.evaluate((file) => {
+    const bytes = (window as unknown as { __out?: { files: Record<string, Uint8Array> } }).__out?.files[file];
+    if (!bytes) return undefined;
+    try {
+      return (JSON.parse(new TextDecoder().decode(bytes)) as { flags?: Flags }).flags;
+    } catch {
+      return undefined;
+    }
+  }, PROGRESS);
+
+/** Folders made for one test, removed after the file. */
+const tables: string[] = [];
+test.afterAll(() => {
+  for (const t of tables.splice(0)) rmSync(join(t, '..'), { recursive: true, force: true });
+});
+const datasetWith = (table: string | Buffer | null) => {
+  const path = makeDataset(table);
+  tables.push(path);
+  return path;
+};
+
+test('the case details show what the dataset’s own table says about the case on screen, as written', async ({ page }) => {
+  await openFolder(page);
+  await expect(caseHead(page)).toHaveText('p1_0001');
+  await expect(caseDetails(page)).toContainText('From cases.csv');
+  // The table in the labels folder says otherwise, and is not read.
+  await expect(caseDetails(page)).not.toContainText('FROM-LABELS-FOLDER');
+  await expect(caseStatus(page).locator('span').first()).toHaveText('PDAC');
+  await expect(caseStatus(page).locator('.level')).toHaveText('level: pathology');
+  // file and study name the case, group is the same in every row, size_mb is not about the case.
+  await expect(listedNames(page)).toHaveText(['patient', 'source', 'scanner']);
+  await expect(caseDetails(page).locator('dd')).toHaveText(['p1', 'SYNTH', 'Synth A']);
+  await expect(caseDetails(page).getByRole('region', { name: 'Report' })).toBeVisible();
+  expect(await caseDetails(page).locator('.case-report').evaluate((el) => (el as HTMLElement).innerText)).toBe('Line one, with comma\nline two');
+
+  // Text that looks like HTML shows as text and adds nothing to the page.
+  await caseRow(page, 'p1_0002').click();
+  await expect(caseHead(page)).toHaveText('p1_0002');
+  await expect(caseStatus(page)).toContainText('non-PDAC');
+  await expect(caseStatus(page).locator('.level')).toHaveText('level: radiology / 3yFU');
+  await expect(caseDetails(page).locator('.case-report')).toHaveText('<b>x</b> <img src=x onerror=alert(1)>');
+  expect(await caseDetails(page).locator('b, img, script').count()).toBe(0);
+
+  // A case the table has no row for.
+  await caseRow(page, 'p2_0001, no label').click();
+  await expect(caseHead(page)).toHaveText('p2_0001');
+  await expect(caseDetails(page)).toContainText('cases.csv has no row for this case.');
+  await expect(caseStatus(page)).toHaveCount(0);
+});
+
+test('the case details never show one case’s values beside another case’s image', async ({ page }) => {
+  await openFolder(page);
+  await expect(caseStatus(page)).toContainText('PDAC');
+  // Watched on every change to the page while three cases open, one after another.
+  await page.evaluate(() => {
+    const seen: { head: string; status: string; image: string; none: boolean; disabled: boolean; animated: boolean; replaced: boolean }[] = [];
+    const first = document.querySelector('.casepanel');
+    const look = () => {
+      const panel = document.querySelector('.casepanel');
+      seen.push({
+        head: panel?.querySelector('.caseid')?.textContent ?? '',
+        status: panel?.querySelector('.case-status > span')?.textContent ?? '',
+        image: document.querySelector('.filebtn .name')?.textContent ?? '',
+        none: !!panel?.textContent?.includes('No case open'),
+        disabled: !!panel?.querySelector('[aria-disabled="true"]'),
+        animated: !!panel?.getAnimations().some((a) => (a as CSSAnimation).animationName === 'case-in'),
+        replaced: panel !== first,
+      });
+    };
+    // The page as it is now, then on every change: a fast case change may start with the panel already blank.
+    look();
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+    (window as unknown as { __seen: typeof seen }).__seen = seen;
+  });
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect(caseHead(page)).toHaveText('p1_0002');
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect(caseHead(page)).toHaveText('p2_0001');
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect(caseHead(page)).toHaveText('p1_0002');
+  await expect(caseStatus(page)).toContainText('non-PDAC');
+
+  const seen = await page.evaluate(() => (window as unknown as { __seen: { head: string; status: string; image: string; none: boolean; disabled: boolean; animated: boolean; replaced: boolean }[] }).__seen);
+  expect(seen.length).toBeGreaterThan(10);
+  const statusOf: Record<string, string> = { p1_0001: 'PDAC', p1_0002: 'non-PDAC', p2_0001: '' };
+  for (const s of seen) {
+    if (s.head) {
+      expect(s.image, `${s.head} beside ${s.image}`).toMatch(new RegExp(`^${s.head}_`));
+      expect(s.status, `${s.head}`).toBe(statusOf[s.head]);
+    } else {
+      expect(s.status).toBe('');
+    }
+    expect(s).toMatchObject({ none: false, disabled: false, animated: false, replaced: false });
+  }
+  // Each case had its turn on screen.
+  expect(new Set(seen.map((s) => s.head))).toEqual(new Set(['', 'p1_0001', 'p1_0002', 'p2_0001']));
+});
+
+test('the case details say when there is no table, when it has differing rows, and read semicolons and a BOM', async ({ page }) => {
+  await openFolder(page, { path: datasetWith(null) });
+  await expect(caseDetails(page)).toContainText('No case table in this folder.');
+  await expect(caseDetails(page)).toContainText("Put a cases.csv in task1 to see each case's details here.");
+  await expect(flagButton(page)).toBeVisible();
+
+  await openFolder(page, { path: datasetWith(`${CASES_CSV}g1,p1_0001_0000.mha,p1_0001,p1,SYNTH,non-PDAC,radiology,Synth A,1.0,\n`) });
+  await expect(caseDetails(page)).toContainText('cases.csv has 2 rows for this case that differ.');
+  await expect(caseDetails(page)).toContainText('Fix the table, then open the folder again.');
+  await expect(caseStatus(page)).toHaveCount(0);
+  await expect(listedNames(page)).toHaveCount(0);
+
+  const semicolons = CASES_CSV.replace(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/gm, ';');
+  for (const table of [semicolons, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(CASES_CSV)])]) {
+    await openFolder(page, { path: datasetWith(table) });
+    await expect(caseStatus(page).locator('span').first()).toHaveText('PDAC');
+    await expect(caseStatus(page).locator('.level')).toHaveText('level: pathology');
+    await expect(listedNames(page)).toHaveText(['patient', 'source', 'scanner']);
+    await expect(caseDetails(page).locator('dd')).toHaveText(['p1', 'SYNTH', 'Synth A']);
+  }
+});
+
+test('an image opened on its own has no case details and no toggle for them', async ({ page }) => {
+  await openPhantom(page);
+  await expect(page.getByRole('button', { name: 'Hide segments' })).toBeVisible();
+  await expect(caseDetails(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /case details/ })).toHaveCount(0);
+  await expect(page.locator('.app')).not.toHaveAttribute('data-case', 'open');
+});
+
+test('a case flagged for discussion is marked, counted, kept with its note and sent with Zip for email', async ({ page }) => {
+  await fakeOutputFolder(page);
+  await openFolder(page, { then: 'choose' });
+  await caseRow(page, 'p1_0002').click();
+  await expect(caseHead(page)).toHaveText('p1_0002');
+  await expect(dataset(page).getByRole('button', { name: 'Zip for email…' })).toBeDisabled();
+
+  await flagButton(page).click();
+  await expect(flagButton(page)).toHaveAttribute('aria-pressed', 'true');
+  // After a click the keyboard goes back to the tools.
+  await expect(flagButton(page)).not.toBeFocused();
+  await expect(caseRow(page, 'p1_0002, flagged')).toHaveAttribute('data-flagged', 'true');
+  await expect(caseRow(page, 'p1_0002, flagged').locator('.flagmark')).toBeVisible();
+  await expect(dataset(page)).toContainText('0 done · 0 skipped · 3 left · 1 flagged');
+  await expect.poll(async () => Object.keys((await flagsOf(page)) ?? {})).toEqual(['p1_0002']);
+  // Flagging does not move the keyboard into the note.
+  await expect(noteField(page)).not.toBeFocused();
+
+  await noteField(page).fill('Duct or vessel at the tail?');
+  await noteField(page).press('Enter');
+  await expect(noteField(page)).not.toBeFocused();
+  await expect.poll(async () => (await flagsOf(page))?.p1_0002.note).toBe('Duct or vessel at the tail?');
+  await expect(caseRow(page, 'p1_0002, flagged')).toHaveAttribute('title', /\nFlagged: Duct or vessel at the tail\?$/);
+
+  // Esc puts the note back as it was.
+  await noteField(page).click();
+  await page.keyboard.type(' Or both');
+  await page.keyboard.press('Escape');
+  await expect(noteField(page)).toHaveValue('Duct or vessel at the tail?');
+  expect((await flagsOf(page))?.p1_0002.note).toBe('Duct or vessel at the tail?');
+
+  // Shift+F takes the flag off, and puts it back with its note.
+  await page.keyboard.press('Shift+F');
+  await expect(flagButton(page)).toHaveAttribute('aria-pressed', 'false');
+  await expect(caseRow(page, 'p1_0002')).not.toHaveAttribute('data-flagged', 'true');
+  await expect(dataset(page)).toContainText('0 done · 0 skipped · 3 left');
+  await expect(dataset(page)).not.toContainText('flagged');
+  await expect(noteField(page)).toHaveCount(0);
+  await expect.poll(async () => (await flagsOf(page)) ?? {}).toEqual({});
+  await page.keyboard.press('Shift+F');
+  await expect(flagButton(page)).toHaveAttribute('aria-pressed', 'true');
+  await expect(noteField(page)).toHaveValue('Duct or vessel at the tail?');
+  await expect.poll(async () => (await flagsOf(page))?.p1_0002.note).toBe('Duct or vessel at the tail?');
+
+  // A folder holding only a flag can be zipped; the zip has the flag and its note, and no table.
+  const zip = await zipNow(page);
+  expect(Object.keys(zip.files)).toEqual(['labels_corrected/w-annotator-progress.json']);
+  const sent = JSON.parse(new TextDecoder().decode(zip.files['labels_corrected/w-annotator-progress.json'])) as { flags: Flags };
+  expect(sent.flags.p1_0002.note).toBe('Duct or vessel at the tail?');
+  expect(JSON.stringify(sent)).not.toContain('PDAC');
+
+  // The flag stays on through Done and next.
+  await dataset(page).getByRole('button', { name: 'Done and next' }).click();
+  await expect(caseRow(page, 'p2_0001, no label')).toHaveAttribute('aria-selected', 'true');
+  await expect(caseRow(page, 'p1_0002, done, flagged')).toBeVisible();
+  await expect(dataset(page)).toContainText('1 done · 0 skipped · 2 left · 1 flagged');
+  expect((await flagsOf(page))?.p1_0002.note).toBe('Duct or vessel at the tail?');
+  await expect(flagButton(page)).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('the note wraps up to four lines, stops at 200 characters and gives the keys back on Enter', async ({ page }) => {
+  await fakeOutputFolder(page);
+  await openFolder(page, { then: 'choose' });
+  // The flag key does nothing while a case is still opening.
+  await expect(caseHead(page)).toHaveText('p1_0001');
+  await page.keyboard.press('Shift+F');
+  await expect(flagButton(page)).toHaveAttribute('aria-pressed', 'true');
+  const help = caseDetails(page).getByText('Saved with your progress and sent with Zip for email. Leave out names and dates of birth.');
+  await expect(help).toBeHidden();
+
+  const field = noteField(page);
+  await field.click();
+  await expect(help).toBeVisible();
+  await expect(field).toHaveAccessibleDescription('Saved with your progress and sent with Zip for email. Leave out names and dates of birth.');
+  const short = (await field.boundingBox())!.height;
+  expect(short).toBeGreaterThanOrEqual(27.5);
+  expect(short).toBeLessThanOrEqual(30);
+  await page.keyboard.type('word '.repeat(45));
+  expect((await field.inputValue()).length).toBe(200);
+  const box = (await field.boundingBox())!;
+  expect(box.height).toBeGreaterThan(short + 10);
+  expect(box.height).toBeLessThanOrEqual(88.5);
+  expect(await field.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  // The panel never gets wider.
+  expect((await caseDetails(page).boundingBox())!.width).toBeCloseTo(240, 0);
+  await page.keyboard.press('Enter');
+  expect(await field.inputValue()).not.toContain('\n');
+  await expect(field).not.toBeFocused();
+  await expect(help).toBeHidden();
+  await expect.poll(async () => (await flagsOf(page))?.p1_0001.note?.length).toBe(199);
+
+  // After Enter the tool keys work straight away.
+  await field.fill('Check the duct');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('b');
+  await expect.poll(() => page.evaluate(() => window.__w.store.getState().tool as string)).toBe('brush');
+  await expect(field).toHaveValue('Check the duct');
+  await expect.poll(async () => (await flagsOf(page))?.p1_0001.note).toBe('Check the duct');
+
+  // Mod+Enter in the field keeps the note, then Done and next runs.
+  await field.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' first');
+  await page.keyboard.press('Control+Enter');
+  await expect(caseRow(page, 'p1_0002')).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(async () => (await flagsOf(page))?.p1_0001.note).toBe('Check the duct first');
+  expect((await progress(page)).cases.p1_0001.status).toBe('done');
+});
+
+test('a Save to folder with flags shows them again when the dataset is opened again', async ({ page }) => {
+  const earlier = {
+    version: 1,
+    dataset: 'task1',
+    flags: { p1_0002: { at: '2026-12-14T09:12:03.000Z', note: 'Duct or vessel?' } },
+    cases: { p1_0001: { status: 'done', at: '2026-12-14T09:00:00.000Z', changed: false, start: 'own' } },
+  };
+  await fakeOutputFolder(page, 'labels_corrected', { 'p1_0001.mha': Array.from(ball(1)), [PROGRESS]: Array.from(Buffer.from(JSON.stringify(earlier))) });
+  await openFolder(page, { then: 'choose', first: 'p1_0002_0000' });
+  await expect(page.getByText('labels_corrected already has 1 done, 0 skipped and 1 flagged. They keep their status.')).toBeVisible();
+  await expect(caseRow(page, 'p1_0002, flagged')).toHaveAttribute('aria-selected', 'true');
+  await expect(caseRow(page, 'p1_0002, flagged')).toHaveAttribute('title', /\nFlagged: Duct or vessel\?$/);
+  await expect(flagButton(page)).toHaveAttribute('aria-pressed', 'true');
+  await expect(noteField(page)).toHaveValue('Duct or vessel?');
+  await expect(dataset(page)).toContainText('1 done · 0 skipped · 2 left · 1 flagged');
+});
+
+test('the keyboard reaches the case details toggle, the flag and the note, in order, with a focus ring', async ({ page }) => {
+  await fakeOutputFolder(page);
+  await openFolder(page, { then: 'choose' });
+  // The flag key does nothing while a case is still opening.
+  await expect(caseHead(page)).toHaveText('p1_0001');
+  await page.keyboard.press('Shift+F');
+  await expect(noteField(page)).toBeVisible();
+
+  const toggle = page.getByRole('button', { name: 'Hide case details' });
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(toggle).toHaveAttribute('aria-keyshortcuts', 'Control+Shift+L');
+  await toggle.focus();
+  const order: string[] = [];
+  for (let i = 0; i < 80 && !order.includes('views'); i++) {
+    await page.keyboard.press('Tab');
+    const at = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null;
+      const region = el?.closest('.topbar, .rail, .strip, .casepanel, .views, .panel');
+      const ring = el ? getComputedStyle(el).boxShadow : 'none';
+      const name = el?.getAttribute('aria-label') ?? '';
+      return { region: region?.classList[0] ?? 'other', name, ring };
+    });
+    const step = at.region === 'casepanel' ? at.name : at.region;
+    if (order.at(-1) !== step) order.push(step);
+    if (at.region === 'casepanel') expect(at.ring, at.name).not.toBe('none');
+  }
+  const flag = order.indexOf('Flag for discussion');
+  expect(flag).toBeGreaterThan(order.indexOf('strip'));
+  expect(order[flag + 1]).toBe('Note for the discussion');
+  expect(order.indexOf('views')).toBeGreaterThan(flag + 1);
+});
+
+for (const { wide, ...size } of [
+  { width: 1024, height: 640, wide: false },
+  { width: 1280, height: 720, wide: false },
+  // Linux fonts run wider than Windows fonts.
+  { width: 1280, height: 720, wide: true },
+]) {
+  test(`with a dataset and both panels open at ${size.width}×${size.height}${wide ? ' in a wide font' : ''}, every tool's options fit and nothing sits on the case details`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await fakeOutputFolder(page);
+    await openFolder(page, { then: 'choose' });
+    if (wide) await page.addStyleTag({ content: ':root { --font-ui: Verdana, sans-serif; }' });
+    await expect(caseHead(page)).toHaveText('p1_0001');
+    await page.keyboard.press('Shift+F');
+    await expect(dataset(page)).toContainText('· 1 flagged');
+    await expect(caseDetails(page)).toBeVisible();
+    for (const tool of ['crosshair', 'pan', 'zoom', 'window', 'measure', 'brush', 'eraser', 'threshold', 'scissors', 'fill']) {
+      await page.locator(`[data-tool="${tool}"]`).click();
+      await expect(page.locator(`.strip[data-strip="${tool}"]`)).toBeVisible();
+      const fit = await page.locator('.strip').evaluate((strip) => {
+        const edge = strip.getBoundingClientRect().right - 12;
+        const chip = strip.querySelector('.chip')!.getBoundingClientRect();
+        const options = strip.querySelector('.options')!;
+        const controls = Array.from(options.querySelectorAll('button, input, select')).filter((el) => (el as HTMLElement).offsetParent);
+        const cut = controls.filter((el) => el.getBoundingClientRect().right > chip.left - 4).length;
+        return { chipInside: chip.right <= edge + 0.5, cut, overflow: strip.scrollWidth - strip.clientWidth };
+      });
+      expect(fit, tool).toEqual({ chipInside: true, cut: 0, overflow: 0 });
+    }
+    // The Dataset section keeps its case, actions and counts in sight.
+    await expect(caseRow(page, 'p1_0001, flagged')).toBeInViewport({ ratio: 1 });
+    await expect(dataset(page).getByRole('button', { name: 'Done and next' })).toBeInViewport({ ratio: 1 });
+    await expect(dataset(page).getByRole('button', { name: 'Zip for email…' })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('checkbox', { name: 'Outline only' })).toBeInViewport({ ratio: 1 });
+
+    // Progress and the update note sit beside the case details, never on them.
+    await page.evaluate(() => window.__w.store.setState({ busy: 'Opening…', update: { version: '9.9.9', install: async () => {} } }));
+    const panel = (await caseDetails(page).boundingBox())!;
+    for (const selector of ['.busy', '.update']) {
+      const box = (await page.locator(selector).boundingBox())!;
+      expect(box.x, selector).toBeGreaterThanOrEqual(panel.x + panel.width);
+    }
+  });
+}
+
+test('at 960×600 with a dataset open, a long file name stops before the layout switcher', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 600 });
+  await openFolder(page);
+  await expect(page.getByRole('button', { name: 'Hide case details' })).toBeVisible();
+  await page.evaluate(() => {
+    const s = window.__w.store.getState();
+    window.__w.store.setState({ image: { ...s.image, name: `${'a_very_long_case_name_'.repeat(6)}0000.nii.gz` } });
+  });
+  const file = (await page.locator('.filebtn').boundingBox())!;
+  const layouts = (await page.locator('.topbar .layouts').boundingBox())!;
+  expect(file.x + file.width).toBeLessThanOrEqual(layouts.x - 8);
 });

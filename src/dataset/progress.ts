@@ -6,6 +6,7 @@
 
 import { cleanSequence } from '../files/sequence';
 import type { Dataset, StartFrom } from './layout';
+import { cleanNote } from './note';
 
 export const PROGRESS_FILE = 'w-annotator-progress.json';
 
@@ -35,12 +36,22 @@ export interface CaseProgress {
   parenchyma?: true;
 }
 
+/** A case flagged for discussion. It says nothing of the case's status. */
+export interface CaseFlag {
+  /** When it was flagged, as an ISO 8601 time. Changing the note keeps it. */
+  at: string;
+  /** One line for the discussion (`cleanNote`); absent when there is none. */
+  note?: string;
+}
+
 export interface Progress {
   version: 1;
   /** The dataset folder's name. */
   dataset: string;
   /** Where segment names come from; absent in files written before the choice existed. */
   labels?: LabelSet;
+  /** Cases flagged for discussion, with or without a status; absent when there are none. */
+  flags?: Record<string, CaseFlag>;
   cases: Record<string, CaseProgress>;
 }
 
@@ -65,6 +76,8 @@ export function parseProgress(text: string): Progress {
   const out = emptyProgress(typeof top.dataset === 'string' ? top.dataset : '');
   const labels = labelSetOf(top.labels);
   if (labels) out.labels = labels;
+  const flags = parseFlags(top.flags);
+  if (flags) out.flags = flags;
   for (const [id, raw] of Object.entries(top.cases as Record<string, unknown>)) {
     if (typeof raw !== 'object' || raw === null) continue;
     const e = raw as Record<string, unknown>;
@@ -80,12 +93,33 @@ export function parseProgress(text: string): Progress {
   return out;
 }
 
-/** The file's text: cases sorted by name, two-space indent, a final newline. */
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** The flags of a file: entries with a time are kept, with a note when it is text; null when there are none. */
+function parseFlags(raw: unknown): Record<string, CaseFlag> | null {
+  if (!isRecord(raw)) return null;
+  const out: Record<string, CaseFlag> = {};
+  for (const [id, e] of Object.entries(raw)) {
+    if (!isRecord(e) || typeof e.at !== 'string') continue;
+    out[id] = flagOf(e.at, typeof e.note === 'string' ? e.note : '');
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+const flagOf = (at: string, note: string): CaseFlag => {
+  const clean = cleanNote(note);
+  return clean ? { at, note: clean } : { at };
+};
+
+/** The file's text: flags and cases sorted by name, two-space indent, a final newline. */
 export function serialiseProgress(p: Progress): string {
   const cases: Record<string, CaseProgress> = {};
   for (const id of Object.keys(p.cases).sort()) cases[id] = p.cases[id];
+  const flags: Record<string, CaseFlag> = {};
+  for (const id of Object.keys(p.flags ?? {}).sort()) flags[id] = flagOf(p.flags![id].at, p.flags![id].note ?? '');
   const labels = p.labels ? { labels: p.labels } : {};
-  return `${JSON.stringify({ version: p.version, dataset: p.dataset, ...labels, cases }, null, 2)}\n`;
+  const flagged = Object.keys(flags).length > 0 ? { flags } : {};
+  return `${JSON.stringify({ version: p.version, dataset: p.dataset, ...labels, ...flagged, cases }, null, 2)}\n`;
 }
 
 /** A copy of `p` with `id` marked. */
@@ -104,13 +138,16 @@ export function nextToDo(ds: Dataset, p: Progress, from: string | null): string 
   return null;
 }
 
-export function tally(ds: Dataset, p: Progress): { done: number; skipped: number; left: number } {
+/** Done, skipped, left and flagged, over the cases of the dataset only. A flag does not change the status counts. */
+export function tally(ds: Dataset, p: Progress): { done: number; skipped: number; left: number; flagged: number } {
   let done = 0;
   let skipped = 0;
+  let flagged = 0;
   for (const c of ds.cases) {
     const s = p.cases[c.id]?.status;
     if (s === 'done') done++;
     else if (s === 'skipped') skipped++;
+    if (p.flags?.[c.id]) flagged++;
   }
-  return { done, skipped, left: ds.cases.length - done - skipped };
+  return { done, skipped, left: ds.cases.length - done - skipped, flagged };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readLayout, type Dataset } from './layout';
-import { PROGRESS_FILE, emptyProgress, mark, nextToDo, parseProgress, serialiseProgress, tally } from './progress';
+import { PROGRESS_FILE, emptyProgress, mark, nextToDo, parseProgress, serialiseProgress, tally, type Progress } from './progress';
 
 const ds = readLayout([
   'imagesTr/a_0001_0000.mha',
@@ -176,6 +176,86 @@ describe('tally', () => {
     let p = mark(emptyProgress('t1'), 'a_0001', { status: 'done', at: AT });
     p = mark(p, 'b_0001', { status: 'skipped', at: AT });
     p = mark(p, 'gone_0001', { status: 'done', at: AT });
-    expect(tally(ds, p)).toEqual({ done: 1, skipped: 1, left: 1 });
+    expect(tally(ds, p)).toEqual({ done: 1, skipped: 1, left: 1, flagged: 0 });
+  });
+
+  it('counts flagged cases of the dataset only, whatever their status', () => {
+    const p = {
+      ...mark(emptyProgress('t1'), 'a_0001', { status: 'done', at: AT }),
+      flags: { a_0001: { at: AT }, a_0002: { at: AT, note: 'tail' }, gone_0001: { at: AT } },
+    };
+    expect(tally(ds, p)).toEqual({ done: 1, skipped: 0, left: 2, flagged: 2 });
+  });
+});
+
+describe('flags for discussion', () => {
+  const flagged = (flags: Progress['flags']): Progress => ({ ...mark({ ...emptyProgress('b1'), labels: 'pancreas' }, 'a_0001', { status: 'done', at: AT }), flags });
+
+  it('round-trip with and without a note, for cases with and without a status', () => {
+    const p = flagged({ b_0001: { at: AT, note: 'Duct or vessel at the tail?' }, a_0001: { at: AT } });
+    const text = serialiseProgress(p);
+    expect(parseProgress(text)).toEqual(p);
+    expect(text.indexOf('"a_0001": {\n      "at"')).toBeLessThan(text.indexOf('b_0001'));
+  });
+
+  it('are written after the segment names and before the cases', () => {
+    const text = serialiseProgress(flagged({ a_0001: { at: AT } }));
+    expect(Object.keys(JSON.parse(text))).toEqual(['version', 'dataset', 'labels', 'flags', 'cases']);
+    expect(Object.keys(JSON.parse(serialiseProgress({ ...emptyProgress('t1'), flags: { a_0001: { at: AT } } })))).toEqual(['version', 'dataset', 'flags', 'cases']);
+  });
+
+  it('are left out when there are none', () => {
+    for (const flags of [undefined, {}]) {
+      const text = serialiseProgress(flagged(flags));
+      expect(text).not.toContain('flags');
+      expect('flags' in parseProgress(text)).toBe(false);
+    }
+  });
+
+  it('read as none from a file without them', () => {
+    expect('flags' in parseProgress('{"version":1,"dataset":"b1","cases":{}}')).toBe(false);
+  });
+
+  it('drop entries without a time, and a flags field that is not an object', () => {
+    for (const flags of ['a_0001', 3, null, true, [{ at: AT }]]) {
+      expect('flags' in parseProgress(JSON.stringify({ version: 1, dataset: 'b1', flags, cases: {} }))).toBe(false);
+    }
+    const p = parseProgress(
+      JSON.stringify({
+        version: 1,
+        dataset: 'b1',
+        flags: { a_0001: { at: AT, by: 'x' }, a_0002: { note: 'no time' }, b_0001: { at: 5 }, b_0002: 'yes', b_0003: null, b_0004: [AT] },
+        cases: {},
+      }),
+    );
+    expect(p.flags).toEqual({ a_0001: { at: AT } });
+  });
+
+  it('keep a note only as cleaned text, at most 200 long', () => {
+    const p = parseProgress(
+      JSON.stringify({
+        version: 1,
+        dataset: 'b1',
+        flags: {
+          a_0001: { at: AT, note: '  two\nlines\u0000 ' },
+          a_0002: { at: AT, note: '   ' },
+          b_0001: { at: AT, note: 7 },
+          b_0002: { at: AT, note: 'x'.repeat(300) },
+        },
+        cases: {},
+      }),
+    );
+    expect(p.flags).toEqual({ a_0001: { at: AT, note: 'two lines' }, a_0002: { at: AT }, b_0001: { at: AT }, b_0002: { at: AT, note: 'x'.repeat(200) } });
+  });
+
+  it('write a note cleaned, and none when it is empty', () => {
+    const text = serialiseProgress(flagged({ a_0001: { at: AT, note: ' a\nb ' }, a_0002: { at: AT, note: '' } }));
+    expect(JSON.parse(text).flags).toEqual({ a_0001: { at: AT, note: 'a b' }, a_0002: { at: AT } });
+  });
+
+  it('do not change what is next to do: a flagged case with no status is still to do', () => {
+    const p = { ...mark(emptyProgress('t1'), 'a_0001', { status: 'done', at: AT }), flags: { a_0002: { at: AT }, a_0001: { at: AT } } };
+    expect(nextToDo(ds, p, 'a_0001')).toBe('a_0002');
+    expect(nextToDo(ds, p, null)).toBe('a_0002');
   });
 });

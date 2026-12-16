@@ -1,5 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
-import { drag, jumpToVoxel, maskVoxels, openPhantom, tintedPixels } from './helpers';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { makeDataset, setFolder } from './datasetFixture';
+import { drag, jumpToVoxel, maskVoxels, openPhantom, skipTour, tintedPixels } from './helpers';
 
 type Box = { view: string; x: number; y: number; w: number; h: number };
 
@@ -848,5 +851,121 @@ test('view labels have a dark edge around the whole text', async ({ page }) => {
     const offsets = [...style.shadow.matchAll(/(-?\d+)px (-?\d+)px 0px/g)].map((m) => `${m[1]},${m[2]}`).sort();
     expect(offsets, selector).toEqual(['-1,-1', '-1,0', '-1,1', '0,-1', '0,1', '1,-1', '1,0', '1,1']);
     expect(style.stroke, selector).toBe('0px');
+  }
+});
+
+/* ── Case details, on the left while a dataset is open ── */
+
+let datasetFolder = '';
+test.beforeAll(() => {
+  datasetFolder = makeDataset();
+});
+test.afterAll(() => {
+  rmSync(join(datasetFolder, '..'), { recursive: true, force: true });
+});
+
+/** Opens the synthetic dataset and only looks, so its first case is on screen. */
+async function openDataset(page: Page): Promise<void> {
+  await skipTour(page);
+  await page.goto('/');
+  await page.waitForFunction(() => '__w' in window);
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Open a dataset folder' }).click();
+  await setFolder(await chooser, datasetFolder);
+  if (await page.evaluate(() => 'showDirectoryPicker' in window)) {
+    await page.getByRole('dialog', { name: 'Where should the masks go?' }).getByRole('button', { name: 'Only look' }).click();
+  }
+  await expect(page.locator('.casepanel .caseid')).toHaveText('p1_0001');
+  await expect.poll(() => page.evaluate(() => Object.keys(window.__w.store.getState().slices).length)).toBeGreaterThanOrEqual(3);
+}
+
+const caseDetails = (page: Page) => page.getByRole('complementary', { name: 'Case details' });
+
+test('folding and unfolding the case details keeps zoom and centre, and the voxel under the pointer', async ({ page }) => {
+  await openDataset(page);
+  await page.keyboard.press('z');
+  await drag(page, 'axial', [0, 30], [0, -20]);
+  await page.keyboard.press('c');
+  const views = ['axial', 'sagittal', 'coronal'];
+  const before = await Promise.all(views.map((v) => viewState(page, v)));
+  const widthBefore = (await panes(page)).w;
+  const stretched = await watchForStretch(page);
+  /** The voxel under the pointer held over the middle of the axial view. */
+  const voxelAtMiddle = async () => {
+    const box = (await page.locator('[data-view="axial"]').boundingBox())!;
+    await page.evaluate(() => window.__w.store.setState({ hover: null }));
+    await page.mouse.move(box.x + box.width / 2 + 10, box.y + box.height / 2 + 10);
+    await expect.poll(() => page.evaluate(() => window.__w.store.getState().hover?.ijk ?? null)).not.toBeNull();
+    return page.evaluate(() => window.__w.store.getState().hover.ijk as number[]);
+  };
+  const voxel = await voxelAtMiddle();
+
+  await page.getByRole('button', { name: 'Hide case details' }).click();
+  await expect(caseDetails(page)).toHaveCount(0);
+  await expect.poll(async () => (await panes(page)).w).toBe(widthBefore + 240);
+  for (const [i, v] of views.entries()) expectSameView(await viewState(page, v), before[i], `folded ${v}`);
+  expect(await voxelAtMiddle()).toEqual(voxel);
+
+  await page.getByRole('button', { name: 'Show case details' }).click();
+  await expect(caseDetails(page)).toBeVisible();
+  await expect.poll(async () => (await panes(page)).w).toBe(widthBefore);
+  for (const [i, v] of views.entries()) expectSameView(await viewState(page, v), before[i], `unfolded ${v}`);
+
+  await page.keyboard.press('Control+Shift+L');
+  await expect(caseDetails(page)).toHaveCount(0);
+  await page.keyboard.press('Control+Shift+L');
+  await expect(caseDetails(page)).toBeVisible();
+  for (const [i, v] of views.entries()) expectSameView(await viewState(page, v), before[i], `by key ${v}`);
+  await page.waitForTimeout(250);
+  expect(await stretched()).toEqual([]);
+
+  // A slip of the key in the middle of a drag leaves the views as they are.
+  const box = (await page.locator('[data-view="axial"]').boundingBox())!;
+  await page.keyboard.press('h');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.keyboard.press('Control+Shift+L');
+  await page.mouse.up();
+  await expect(caseDetails(page)).toBeVisible();
+});
+
+for (const size of [
+  { width: 1024, height: 640 },
+  { width: 1280, height: 720 },
+]) {
+  test(`the first case of a dataset is fitted inside every pane at ${size.width}×${size.height}, with the case details open`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await openDataset(page);
+    await expect(caseDetails(page)).toBeVisible();
+    await expect(layoutButton(page, '2 × 2')).toHaveAttribute('aria-pressed', 'true');
+    for (const view of ['axial', 'sagittal', 'coronal']) {
+      const inside = await page.evaluate((view) => {
+        const r = document.querySelector(`[data-view="${view}"]`)!.getBoundingClientRect();
+        const corners: [number, number, number][] = [];
+        for (const x of [0, 23]) for (const y of [0, 23]) for (const z of [0, 23]) corners.push([x, y, z]);
+        return corners.every((c) => {
+          const p = window.__w.engine.worldToCanvas(view, c) as [number, number];
+          return p[0] >= -0.5 && p[1] >= -0.5 && p[0] <= r.width + 0.5 && p[1] <= r.height + 0.5;
+        });
+      }, view);
+      expect(inside, view).toBe(true);
+    }
+  });
+}
+
+test('at 960×600 with both panels open, the orientation letters and the slice line stay inside every pane', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 600 });
+  await openDataset(page);
+  await expect(caseDetails(page)).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Segments' })).toBeVisible();
+  for (const view of ['axial', 'sagittal', 'coronal']) {
+    const cell = (await page.locator(`[data-view="${view}"]`).boundingBox())!;
+    for (const part of ['.orient.t', '.orient.b', '.orient.l', '.orient.r', '.overlay.bl']) {
+      const box = (await page.locator(`[data-view="${view}"] ${part}`).boundingBox())!;
+      expect(box.x, `${view} ${part}`).toBeGreaterThanOrEqual(cell.x);
+      expect(box.y, `${view} ${part}`).toBeGreaterThanOrEqual(cell.y);
+      expect(box.x + box.width, `${view} ${part}`).toBeLessThanOrEqual(cell.x + cell.width);
+      expect(box.y + box.height, `${view} ${part}`).toBeLessThanOrEqual(cell.y + cell.height);
+    }
   }
 });

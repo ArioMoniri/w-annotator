@@ -104,6 +104,7 @@
   --status-h: 26px;
   --rail-w: 48px;
   --panel-w: 264px;
+  --case-w: 240px;
   --radius-xs: 3px;
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -178,18 +179,25 @@ kbd {
 
 .app {
   display: grid;
-  grid-template-columns: var(--rail-w) minmax(0, 1fr) var(--panel-w);
+  grid-template-columns: var(--rail-w) var(--case-w) minmax(0, 1fr) var(--panel-w);
   grid-template-rows: var(--topbar-h) var(--strip-h) minmax(0, 1fr) var(--status-h);
+  /* The options strip spans the case details column, so it keeps its width. */
   grid-template-areas:
-    'top top top'
-    'rail strip panel'
-    'rail view panel'
-    'stat stat stat';
+    'top  top   top   top'
+    'rail strip strip panel'
+    'rail case  view  panel'
+    'stat stat  stat  stat';
   height: 100%;
 }
 
 .app[data-panel='closed'] {
   --panel-w: 0px;
+}
+
+/* The case details column is there only while a dataset is open and the panel is unfolded. */
+.app:not([data-case='open']),
+.app[data-empty='true'] {
+  --case-w: 0px;
 }
 
 .app[data-empty='true'] {
@@ -233,6 +241,18 @@ kbd {
   border-radius: var(--radius-sm);
   max-width: 320px;
   font-weight: 500;
+}
+
+/*
+ * With the case details toggle before it, the File name stops 8 px short of the centred layout
+ * switcher (168 wide) on any window. `--topbar-lead` is the room taken before the button.
+ */
+.topbar[data-lead='case'] {
+  --topbar-lead: 44px;
+}
+
+.topbar[data-lead='case'] .filebtn {
+  max-width: min(320px, calc(50vw - 84px - 8px - var(--topbar-lead)));
 }
 
 .filebtn:hover,
@@ -455,6 +475,12 @@ kbd {
 [data-tip][data-tip-align='end']::after {
   left: auto;
   right: 0;
+  transform: none;
+}
+
+/* A control at the window's left edge: the tip grows to the right. */
+[data-tip][data-tip-align='start']::after {
+  left: 0;
   transform: none;
 }
 
@@ -1049,6 +1075,239 @@ input[type='range']:focus-visible {
   max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ── Case details (left) ──────────────────────── */
+
+/*
+ * What the dataset's own table says about the case on screen, its flag for discussion and note.
+ * Under the options strip, left of the views, while a dataset is open. Never class "panel":
+ * that is the right panel.
+ */
+.casepanel {
+  grid-area: case;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  /* Nothing is cut off here, so the tips of the header show whole; the body scrolls on its own. */
+  min-width: 0;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border);
+  /* One below the rail, so the slide-in passes under its edge. */
+  z-index: 19;
+}
+
+/* Only when unfolded; never as a dataset opens or a case changes. The image is never animated. */
+.casepanel[data-slide='true'] {
+  animation: case-in var(--dur-slow) var(--ease-out);
+}
+
+@keyframes case-in {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+}
+
+.casepanel-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+/* The case id, cut in the middle so the case number at its end stays in sight. */
+.caseid {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  font-weight: 600;
+  color: var(--text-1);
+  white-space: nowrap;
+}
+
+.caseid .start {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.caseid .end {
+  flex: none;
+}
+
+.caseid.none {
+  font-weight: 400;
+  color: var(--text-3);
+}
+
+.casepanel-head .iconbtn[aria-pressed='true'],
+.casepanel-head .iconbtn[aria-pressed='true']:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.casepanel-head .iconbtn[aria-disabled='true'] {
+  color: var(--text-disabled);
+  background: none;
+  cursor: default;
+}
+
+.casepanel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.casepanel-body p,
+.casepanel-body h3,
+.casepanel-body dl {
+  margin: 0;
+}
+
+/* The note: one line of text, shown wrapped on up to four lines, then it scrolls. */
+.casenote textarea {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  max-height: 88px;
+  padding: 3px 8px;
+  resize: none;
+  font: inherit;
+  color: var(--text-1);
+  background: var(--bg-raised);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.casenote textarea::placeholder {
+  color: var(--text-3);
+}
+
+.casenote textarea:focus-visible {
+  border-color: var(--accent);
+}
+
+.casenote .casenote-help {
+  display: none;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+
+.casenote:focus-within .casenote-help {
+  display: block;
+}
+
+.case-table .case-caption {
+  margin-bottom: 4px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.case-status > span {
+  display: block;
+}
+
+.case-status > span:first-child {
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.case-status .level {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+
+/* Read by a screen reader between the two lines, never seen. */
+.case-status .sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.case-table dl {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  column-gap: 8px;
+  row-gap: 4px;
+  align-items: baseline;
+}
+
+.case-status + dl {
+  margin-top: 12px;
+}
+
+.case-table dt {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.case-table dd {
+  margin: 0;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+
+.case-report-block h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.case-report {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-1);
+}
+
+.case-report.empty {
+  color: var(--text-3);
+}
+
+/* Values can be selected and copied; the rest of the app cannot. */
+.case-table dd,
+.case-status,
+.case-report {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.case-message p {
+  color: var(--text-2);
+}
+
+.case-message .next {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
 }
 
 /* ── Right panel ───────────────────────────────── */
@@ -1873,7 +2132,7 @@ input[type='range']:focus-visible {
 
 .update {
   position: fixed;
-  left: calc(var(--rail-w) + 12px);
+  left: calc(var(--rail-w) + var(--case-w) + 12px);
   bottom: calc(var(--status-h) + 12px);
   z-index: 60;
   width: 280px;
@@ -2023,7 +2282,7 @@ button.avatar {
 /* With an image open, progress sits out of the way at the bottom left. */
 .app[data-empty='false'] .busy {
   top: auto;
-  left: calc(var(--rail-w) + 12px);
+  left: calc(var(--rail-w) + var(--case-w) + 12px);
   bottom: calc(var(--status-h) + 12px);
   transform: none;
 }
@@ -2876,11 +3135,11 @@ button.avatar {
 .app[data-empty='false']:has(.recoverybar) {
   grid-template-rows: var(--topbar-h) var(--strip-h) auto minmax(0, 1fr) var(--status-h);
   grid-template-areas:
-    'top top top'
-    'rail strip panel'
-    'rail recover panel'
-    'rail view panel'
-    'stat stat stat';
+    'top  top   top     top'
+    'rail strip strip   panel'
+    'rail case  recover panel'
+    'rail case  view    panel'
+    'stat stat  stat    stat';
 }
 
 .recoverybar {
@@ -3117,6 +3376,19 @@ button.avatar {
   color: var(--text-2);
 }
 
+/* The counts may take a second line; a number never parts from its word, and Zip keeps its place. */
+.dataset-tally .counts {
+  min-width: 0;
+}
+
+.dataset-tally .pair {
+  white-space: nowrap;
+}
+
+.dataset-tally .btn {
+  flex: none;
+}
+
 .dataset-actions {
   display: flex;
   gap: 6px;
@@ -3217,6 +3489,17 @@ button.avatar {
   margin-left: auto;
   font: 11px var(--font-ui);
   color: var(--text-3);
+}
+
+/* A case flagged for discussion: a small flag at the end of the row, 8 px after "no label". */
+.caserow .flagmark {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-2);
+}
+
+.caserow .nolabel + .flagmark {
+  margin-left: 0;
 }
 
 .filelist {

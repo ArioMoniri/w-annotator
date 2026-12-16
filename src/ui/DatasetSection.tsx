@@ -1,9 +1,10 @@
-import { Check, ChevronDown, ChevronRight, ChevronUp, Minus, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, ChevronUp, Flag, Minus, X } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { StartFrom } from '../dataset/layout';
 import { emptyProgress, tally, type LabelSet } from '../dataset/progress';
 import { chooseOutputFolder, closeDataset, finishCase, openCase, setSegmentNames, setStartFrom, skipCase, stepCase, zipOutput } from '../session';
 import { useStore } from '../state/store';
+import { canZip, caseRowName, caseRowTitle, countParts } from './caseText';
 import { useKeyHint } from './common';
 
 const leaf = (path: string) => path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
@@ -25,7 +26,7 @@ export const DatasetSection = memo(function DatasetSection() {
   const key = useKeyHint();
   const current = ds?.current;
   const byId = useMemo(() => new Map((ds?.cases ?? []).map((c) => [c.id, c])), [ds]);
-  const counts = useMemo(() => (ds ? tally(ds, { ...emptyProgress(ds.name), cases: ds.progress }) : null), [ds]);
+  const counts = useMemo(() => (ds ? tally(ds, { ...emptyProgress(ds.name), cases: ds.progress, flags: ds.flags }) : null), [ds]);
 
   // Keep the case on screen in sight when it changes.
   useEffect(() => {
@@ -94,12 +95,17 @@ export const DatasetSection = memo(function DatasetSection() {
           </div>
           {ds.output && (
             <div className="dataset-tally">
-              <span aria-live="polite">
-                {counts.done} done · {counts.skipped} skipped · {counts.left} left
+              <span className="counts" aria-live="polite">
+                {countParts(counts).map((part, i) => (
+                  <span key={i}>
+                    {i > 0 && ' · '}
+                    <span className="pair">{part}</span>
+                  </span>
+                ))}
               </span>
               <button
                 className="btn text"
-                disabled={counts.done + counts.skipped === 0 || busy}
+                disabled={!canZip(counts) || busy}
                 data-tip="One file of the saved masks and the progress, to attach to an email"
                 data-tip-side="top"
                 onClick={() => void zipOutput()}
@@ -127,16 +133,17 @@ export const DatasetSection = memo(function DatasetSection() {
                 {p.cases.map((id) => {
                   const c = byId.get(id)!;
                   const status = ds.progress[id]?.status;
-                  const words = [id, c.label ? '' : 'no label', status ?? ''].filter(Boolean).join(', ');
+                  const flag = ds.flags[id];
                   return (
                     <button
                       key={id}
                       className="caserow"
                       role="option"
                       aria-selected={ds.current === id}
-                      aria-label={words}
+                      aria-label={caseRowName(id, !!c.label, status, !!flag)}
                       data-status={status}
-                      title={c.label ? leaf(c.label) : 'No label in the labels folder'}
+                      data-flagged={flag ? 'true' : undefined}
+                      title={caseRowTitle(c.label ? leaf(c.label) : 'No label in the labels folder', flag)}
                       onClick={() => ds.current !== id && void openCase(id)}
                     >
                       <span className="mark" aria-hidden>
@@ -144,6 +151,7 @@ export const DatasetSection = memo(function DatasetSection() {
                       </span>
                       <span>{c.scan || c.id}</span>
                       {!c.label && <span className="nolabel">no label</span>}
+                      {flag && <Flag className="flagmark" size={12} aria-hidden />}
                     </button>
                   );
                 })}

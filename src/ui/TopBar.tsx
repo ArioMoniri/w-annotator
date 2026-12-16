@@ -1,15 +1,15 @@
-import { ChevronDown, PanelRight, Users } from 'lucide-react';
+import { ChevronDown, PanelLeft, PanelRight, Users } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { initials } from '../collab/protocol';
 import { useSettings } from '../state/settings';
-import type { ActionId } from '../state/shortcuts';
+import { ariaKeys, useShortcuts, type ActionId } from '../state/shortcuts';
 import { set, toast, useStore, type Peer } from '../state/store';
 import { chooseLayout } from '../state/views';
 import { LAYOUTS, paneRects, parseLayout, type LayoutId } from '../viewer/layout';
 import { closeImage, createInvite, endRoom, leaveRoom, listInvites, reconnectRoom, removeMember, revokeInvite, saveMask, type InviteRow } from '../session';
 import { copyText } from '../platform';
 import { jumpTo } from '../viewer/engine';
-import { useDismiss, useKeyHint } from './common';
+import { isMac, useDismiss, useKeyHint } from './common';
 import { pickDatasetFolder, pickDicomFolder, pickImage, pickMask } from './files';
 import { ThemeControl } from './ThemeControl';
 
@@ -342,12 +342,36 @@ function LayoutSwitcher() {
   );
 }
 
+/** Folds and unfolds the case details on the left; there only while a dataset is open. */
+function CasePanelToggle() {
+  const open = useStore((s) => s.casePanelOpen);
+  const combo = useShortcuts((s) => s.bindings['view.casePanel']);
+  const key = useKeyHint();
+  const label = open ? 'Hide case details' : 'Show case details';
+  return (
+    <button
+      className="iconbtn"
+      aria-label={label}
+      aria-pressed={open}
+      aria-keyshortcuts={combo ? ariaKeys(combo, isMac) : undefined}
+      data-tip={`${label}  ${key('view.casePanel')}`.trimEnd()}
+      data-tip-align="start"
+      onClick={() => set({ casePanelOpen: !open })}
+    >
+      <PanelLeft size={16} />
+    </button>
+  );
+}
+
 export function TopBar() {
   const hasImage = useStore((s) => !!s.image);
+  const hasDataset = useStore((s) => !!s.dataset);
   const panelOpen = useStore((s) => s.panelOpen);
   const key = useKeyHint();
+  const caseToggle = hasImage && hasDataset;
   return (
-    <header className="topbar" data-tauri-drag-region>
+    <header className="topbar" data-tauri-drag-region data-lead={caseToggle ? 'case' : undefined}>
+      {caseToggle && <CasePanelToggle />}
       {hasImage ? <FileMenu /> : <span className="brand">W Annotator</span>}
       <div className="spacer" data-tauri-drag-region />
       {hasImage && <LayoutSwitcher />}

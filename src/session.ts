@@ -21,6 +21,8 @@ import { bundleMasks, bundleName, fitsEmail, packBundle, sizeText, type BundleFi
 import { PROGRESS_FILE, emptyProgress, nextToDo, parseProgress, serialiseProgress, tally, type CaseProgress, type LabelSet } from './dataset/progress';
 import { PANCREAS, PARENCHYMA, activeFor, addable, fitsLabelSet, labelFor, needsParenchyma, segmentsFor } from './dataset/labelset';
 import { commonFolder, outputFor, rememberOutputFor, resumeDataset, saveResume } from './dataset/resume';
+import { parseTable, tableState, type CaseTable } from './dataset/table';
+import { cleanNote } from './dataset/note';
 import type { FolderFile, OutputFolder } from './platform';
 import { hexToRgb } from './viewer/geometry';
 import { History } from './mask/history';
@@ -386,10 +388,12 @@ let movedTold = false;
 /** A label numbered another way has been told once for the open dataset. */
 let otherTold = false;
 /**
- * Cases being opened. Meanwhile the segment list is empty for a moment, so Paint over is not reset
- * as rows come and go; it is checked once the case's rows are in place (`checkPaintOver`).
+ * True while a case is being opened. Meanwhile the segment list is empty for a moment, so Paint over
+ * is not reset as rows come and go; it is checked once the case's rows are in place (`checkPaintOver`).
  */
-let casesOpening = 0;
+let caseOpening = false;
+/** Counts calls of `openCase`: only the latest one may go on, so the case opened last is the one on screen. */
+let openSeq = 0;
 
 const leafOf = (path: string) => path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
 
@@ -436,11 +440,14 @@ export async function openDataset(files: FolderFile[], resume?: ResumeAt): Promi
     toast('info', 'Leave the room to open a dataset folder.');
     return;
   }
-  const layout = readLayout(files.map((f) => f.path));
-  if ('error' in layout) {
-    toast('error', layout.error);
+  const read = readLayout(files.map((f) => f.path));
+  if ('error' in read) {
+    toast('error', read.error);
     return;
   }
+  const { table: tablePath, top, ...layout } = read;
+  // Read once, as the dataset opens: changes to the file show when the folder is opened again.
+  const table = await readTable(files, tablePath, top);
   afterSaving(() => {
     datasetFiles = new Map(files.map((f) => [f.path, f]));
     caseSequences = new Map();
@@ -453,10 +460,22 @@ export async function openDataset(files: FolderFile[], resume?: ResumeAt): Promi
     const labels = resume?.labels ?? 'files';
     movedTold = false;
     otherTold = false;
-    set({ dataset: { ...layout, current: null, start, labels, output: null, progress: {} } });
+    set({ dataset: { ...layout, current: null, start, labels, output: null, progress: {}, table, flags: {}, droppedNotes: {}, opening: false } });
     persist();
     void startDataset(resume);
   });
+}
+
+/** The dataset's case table, or what went wrong with it. Nothing of it is logged or toasted. */
+async function readTable(files: FolderFile[], path: string | undefined, top: boolean): Promise<CaseTable> {
+  const file = path ? files.find((f) => f.path === path) : undefined;
+  if (!file) return { state: 'none', top };
+  const name = leafOf(file.path);
+  try {
+    return tableState(name, parseTable(await file.read()));
+  } catch {
+    return { state: 'error', name, error: 'read' };
+  }
 }
 
 /** Where to come back to after a reload: the Save to folder, reopened, and the case. */
@@ -540,31 +559,45 @@ export async function openCase(id: string, asked = false): Promise<void> {
     return;
   }
   const imageName = leafOf(c.image);
-  casesOpening++;
+  // A case opened after this one, before this one is in, takes over: this one stops at its next step.
+  const mine = ++openSeq;
+  const stale = () => mine !== openSeq;
+  caseOpening = true;
   try {
-    set({ busy: `Opening ${c.id}…` });
+    // Until the case is on screen the panel shows no case, neither this one nor the one before.
+    set({ busy: `Opening ${c.id}…`, dataset: { ...get().dataset!, opening: true } });
     await nextFrame();
+    if (stale()) return;
     const file = await readFolderFile(c.image);
+    if (stale()) return;
     const vol = { ...(await readVolumeAsync([file])), name: imageName };
+    if (stale()) return;
     for (const warning of vol.warnings ?? []) toast('warning', warning);
-    await loadImage(vol, file.path);
+    await loadImage(vol, file.path, stale);
+    if (stale()) return;
     showSequence(caseSequences.get(c.id) ?? get().dataset?.progress[c.id]?.sequence ?? '');
     const maskName = caseMaskName(c);
     // A case already done opens with the mask saved for it, to look over again.
     const saved = ds.progress[c.id]?.status === 'done' && outputFolder ? await outputFolder.read(maskName) : null;
+    if (stale()) return;
     const from = saved ? null : startLabel(ds, c, ds.start);
     let start: CaseProgress['start'] = 'empty';
     // What the file says of its values, for the pancreas names below.
     let given: Pick<VolumeData, 'labels' | 'colors'> = {};
     if (saved) {
       const lab = await readVolumeAsync([{ name: maskName, bytes: saved }]);
+      if (stale()) return;
       given = lab;
-      await loadMask({ ...lab, name: maskName });
+      await loadMask({ ...lab, name: maskName }, undefined, stale);
+      if (stale()) return;
     } else if (from) {
       const label = await readFolderFile(from);
+      if (stale()) return;
       const lab = await readVolumeAsync([label]);
+      if (stale()) return;
       given = lab;
-      const added = await loadMask({ ...lab, name: maskName });
+      const added = await loadMask({ ...lab, name: maskName }, undefined, stale);
+      if (stale()) return;
       start = from === c.label ? 'own' : 'first';
       // A label taken from another scan is new for this case until it is saved.
       if (added && from !== c.label) {
@@ -586,11 +619,17 @@ export async function openCase(id: string, asked = false): Promise<void> {
     persist();
     emit('opened');
   } catch (err) {
-    toast('error', describeError(err, imageName));
+    if (!stale()) toast('error', describeError(err, imageName));
   } finally {
-    set({ busy: null });
-    // Paint over stays from case to case while its row is there and is not the one being painted.
-    if (--casesOpening === 0) checkPaintOver();
+    // Only the latest case to open says it is in; one opened before it has stopped.
+    if (!stale()) {
+      caseOpening = false;
+      set({ busy: null });
+      const now = get().dataset;
+      if (now?.opening) set({ dataset: { ...now, opening: false } });
+      // Paint over stays from case to case while its row is there and is not the one being painted.
+      checkPaintOver();
+    }
   }
 }
 
@@ -686,25 +725,111 @@ async function takeOutputFolder(picked: OutputFolder, { quiet = false }: { quiet
   const bytes = picked.files.includes(PROGRESS_FILE) ? await picked.read(PROGRESS_FILE) : null;
   const earlier = bytes ? parseProgress(new TextDecoder().decode(bytes)) : null;
   const known = earlier?.cases ?? {};
+  // Each Save to folder keeps its own flags; they are not carried from one folder to another.
+  const flags = earlier?.flags ?? {};
   outputFolder = picked;
   outputPath = picked.path ?? null;
   if (datasetRoot && outputPath) rememberOutputFor(datasetRoot, outputPath);
   // The folder keeps the segment names chosen for its group.
   const before = get().dataset!;
   const labels = earlier?.labels ?? before.labels;
-  set({ dataset: { ...before, output: picked.name, progress: known, labels } });
+  // Notes taken off with a flag belong to the folder they were written in, as the flags do.
+  set({ dataset: { ...before, output: picked.name, progress: known, labels, flags, droppedNotes: {} } });
   persist();
   // A case on screen as it opened takes the folder's names at once; an edited one keeps its rows until the next case.
-  if (labels !== before.labels && before.current && !pickingForCase && nothingToLose()) void openCase(before.current, true);
-  const { done, skipped } = tally(ds, { ...emptyProgress(ds.name), cases: known });
-  if (!quiet && done + skipped > 0) toast('info', `${picked.name} already has ${done} done and ${skipped} skipped. They keep their status.`);
+  if (labels !== before.labels && before.current && !pickingForCase && nothingToLose()) reopened = openCase(before.current, true);
+  const { done, skipped, flagged } = tally(ds, { ...emptyProgress(ds.name), cases: known, flags });
+  if (!quiet && done + skipped + flagged > 0) {
+    const has = flagged > 0 ? `${done} done, ${skipped} skipped and ${flagged} flagged` : `${done} done and ${skipped} skipped`;
+    toast('info', `${picked.name} already has ${has}. They keep their status.`);
+  }
   return true;
 }
 
-async function writeProgress(cases: Record<string, CaseProgress>): Promise<void> {
-  const ds = get().dataset!;
-  const text = serialiseProgress({ ...emptyProgress(ds.name), labels: ds.labels, cases });
-  await outputFolder!.write(PROGRESS_FILE, new TextEncoder().encode(text));
+/** The case on screen opening again with the names of the Save to folder just taken, until it is in. */
+let reopened: Promise<void> = Promise.resolve();
+
+/** The last write of the progress file, so writes land in the order they were asked for. */
+let progressWrites: Promise<void> = Promise.resolve();
+
+/**
+ * Writes the progress file: `cases`, with the dataset's names and flags as they are now. Without
+ * `cases` (a flag or a note changed) the file is made when its turn comes, from what the dataset
+ * holds then, so a status that Done or Skip is writing meanwhile is not written over.
+ */
+function writeProgress(cases?: Record<string, CaseProgress>): Promise<void> {
+  const folder = outputFolder!;
+  const text = (now: NonNullable<ReturnType<typeof get>['dataset']>) =>
+    serialiseProgress({ ...emptyProgress(now.name), labels: now.labels, flags: now.flags, cases: cases ?? now.progress });
+  const given = cases ? text(get().dataset!) : null;
+  const written = progressWrites.then(() => {
+    const now = get().dataset;
+    // A flag's write is for the folder it was set in, and only while that folder is still the one in use.
+    if (!given && (!now || outputFolder !== folder)) return;
+    return folder.write(PROGRESS_FILE, new TextEncoder().encode(given ?? text(now!)));
+  });
+  progressWrites = written.catch(() => undefined);
+  return written;
+}
+
+/** True while a flag waits for a Save to folder, so a second press does not ask twice. */
+let flagging = false;
+
+/**
+ * Flags the case on screen for discussion, or takes the flag off. The flag lives in the Save
+ * to folder's progress file, so without one it asks for it first. A note taken off with a flag
+ * comes back when the case is flagged again while the dataset is open.
+ */
+export async function toggleFlag(): Promise<void> {
+  const ds = get().dataset;
+  if (!ds?.current || ds.opening || flagging) return;
+  const id = ds.current;
+  const on = !(id in ds.flags);
+  flagging = true;
+  try {
+    // Unlike Done and Skip, the flag stays on the case: a folder picked for it may open the case
+    // again with the folder's segment names, as Choose folder does. The flag waits for that.
+    if (!outputFolder) {
+      if (!(await chooseOutputFolder())) return;
+      await reopened;
+    }
+  } finally {
+    flagging = false;
+  }
+  const now = get().dataset;
+  // The folder picked may have it flagged already.
+  if (!now || now.current !== id || now.opening || on === (id in now.flags)) return;
+  let { flags, droppedNotes } = now;
+  if (on) {
+    const note = droppedNotes[id];
+    flags = { ...flags, [id]: note ? { at: new Date().toISOString(), note } : { at: new Date().toISOString() } };
+    if (note) droppedNotes = without(droppedNotes, id);
+  } else {
+    const note = flags[id].note;
+    flags = without(flags, id);
+    if (note) droppedNotes = { ...droppedNotes, [id]: note };
+  }
+  set({ dataset: { ...now, flags, droppedNotes } });
+  await writeProgress().catch(() => toast('error', `Couldn't write to ${now.output}. Check that the folder is writable.`));
+}
+
+/**
+ * Keeps the note of a flagged case, cleaned to one line, and writes it at once. `id` is the case
+ * the note was written for, the case on screen unless said. Nothing is written for an unchanged note.
+ */
+export function setFlagNote(text: string, id: string | null = get().dataset?.current ?? null): void {
+  const ds = get().dataset;
+  const flag = id ? ds?.flags[id] : undefined;
+  if (!ds || !id || !flag) return;
+  const note = cleanNote(text);
+  if ((flag.note ?? '') === note) return;
+  set({ dataset: { ...ds, flags: { ...ds.flags, [id]: note ? { at: flag.at, note } : { at: flag.at } } } });
+  if (outputFolder) writeProgress().catch(() => toast('error', `Couldn't write to ${ds.output}. Check that the folder is writable.`));
+}
+
+function without<T>(record: Record<string, T>, id: string): Record<string, T> {
+  const { [id]: _gone, ...rest } = record;
+  return rest;
 }
 
 /** Shows `sequence` as the sequence type of the open image; empty shows none. */
@@ -879,6 +1004,8 @@ async function zipNow(): Promise<void> {
   let count = 0;
   try {
     await nextFrame();
+    // A flag or note just set may still be on its way into the progress file.
+    await progressWrites;
     const files: BundleFile[] = [];
     for (const name of bundleMasks(ds, ds.progress)) {
       const bytes = await folder.read(name);
@@ -886,7 +1013,7 @@ async function zipNow(): Promise<void> {
       else missing.push(baseName(name));
     }
     count = files.length;
-    const progress = (await folder.read(PROGRESS_FILE)) ?? new TextEncoder().encode(serialiseProgress({ ...emptyProgress(ds.name), labels: ds.labels, cases: ds.progress }));
+    const progress = (await folder.read(PROGRESS_FILE)) ?? new TextEncoder().encode(serialiseProgress({ ...emptyProgress(ds.name), labels: ds.labels, flags: ds.flags, cases: ds.progress }));
     files.push({ name: PROGRESS_FILE, bytes: progress });
     zip = packBundle(ds.output, files);
   } finally {
@@ -1006,9 +1133,11 @@ function dataRange(d: ScalarArray): [number, number] {
   return [lo, hi];
 }
 
-async function loadImage(vol: VolumeData, path?: string): Promise<void> {
+/** Shows an image. `stale` says another image is opening meanwhile: this one then stops at its next step. */
+async function loadImage(vol: VolumeData, path?: string, stale: () => boolean = () => false): Promise<void> {
   set({ busy: `Opening ${vol.name}…` });
   await nextFrame();
+  if (stale()) return;
   const renderable = toRenderable(vol);
   const range = dataRange(renderable.data);
   // CT-like data opens on a soft-tissue window; everything else on a percentile window.
@@ -1051,7 +1180,9 @@ async function loadImage(vol: VolumeData, path?: string): Promise<void> {
   });
   // The viewport elements mount when `image` is set; wait for them.
   await nextFrame();
+  if (stale()) return;
   await engine.showImage(renderable, voi);
+  if (stale()) return;
   set({ threshold: startThreshold({ ct, range, auto }, last) });
   installBlankMask();
   setTool('crosshair');
@@ -1071,11 +1202,15 @@ function installBlankMask(): void {
   set({ maskName: null, dirty: false });
 }
 
-/** Adds a mask to the image and makes it the active one. True when it was added. */
-async function loadMask(vol: VolumeData, path?: string): Promise<boolean> {
+/**
+ * Adds a mask to the image and makes it the active one. True when it was added. `stale` says
+ * another image is opening meanwhile: the mask then stops at its next step, never put on that image.
+ */
+async function loadMask(vol: VolumeData, path?: string, stale: () => boolean = () => false): Promise<boolean> {
   if (!image) return false;
   set({ busy: `Opening ${vol.name}…` });
   await nextFrame();
+  if (stale()) return false;
   let fitted = vol;
   const sameDims = vol.dims.every((n, i) => n === image!.dims[i]);
   // Within a tenth of a voxel the grids are the same. Anything else goes through
@@ -2306,7 +2441,7 @@ function checkPaintOver(): void {
 
 // While a case opens its rows come and go; `openCase` checks once they are in place.
 useStore.subscribe((now, before) => {
-  if (casesOpening > 0 || (now.segments === before.segments && now.activeSegment === before.activeSegment)) return;
+  if (caseOpening || (now.segments === before.segments && now.activeSegment === before.activeSegment)) return;
   checkPaintOver();
 });
 
