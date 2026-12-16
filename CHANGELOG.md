@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-16
+
 ### Added
 
 - While a dataset folder is open, a "Case details" panel left of the image shows what the dataset's own `cases.csv` says about the case on screen: its status, the other columns as written and, when the table has one, the report. It shows nothing while a case opens, and says so when the table is missing, cannot be read or has differing rows for the case. Hide or show it with the button at the left of the top bar or Ctrl+Shift+L (⌘⇧L). The app reads the table and never changes it.
@@ -284,7 +286,8 @@ First release.
 - The threshold strip overflowed in narrow windows, and the segment menu was clipped by the list.
 - The close confirmation had no Save button.
 
-[Unreleased]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/ArioMoniri/w-annotator/compare/v0.1.5...v0.1.6
