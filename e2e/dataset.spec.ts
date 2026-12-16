@@ -3,7 +3,7 @@ import { unzipSync } from 'fflate';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { drag, openPhantom, skipTour } from './helpers';
+import { drag, openPhantom, skipTour, tabOnPage } from './helpers';
 import { CASES_CSV, N, ball, fakeOutputFolder, makeDataset, mha, scan, setFolder } from './datasetFixture';
 import { formatVoxels } from '../src/mask/ops';
 
@@ -987,7 +987,8 @@ test('the keyboard reaches the case details toggle, the flag and the note, in or
   await toggle.focus();
   const order: string[] = [];
   for (let i = 0; i < 80 && !order.includes('views'); i++) {
-    await page.keyboard.press('Tab');
+    // Option+Tab on macOS WebKit, where plain Tab stops only at text fields.
+    await tabOnPage(page);
     const at = await page.evaluate(() => {
       const el = document.activeElement as HTMLElement | null;
       const region = el?.closest('.topbar, .rail, .strip, .casepanel, .views, .panel');
