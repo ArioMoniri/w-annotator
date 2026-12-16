@@ -235,7 +235,8 @@ test('folded case details stay folded from case to case and for the next dataset
   // Opening a dataset does not slide the panel in.
   await expect(caseDetails(page)).not.toHaveAttribute('data-slide', 'true');
   await expect(hideToggle(page)).toHaveAttribute('aria-pressed', 'true');
-  await expect(hideToggle(page)).toHaveAttribute('data-tip', 'Hide case details  Ctrl+Shift+L');
+  // The key as this system writes it: "Ctrl+Shift+L", or "⌘ Shift L" on a Mac.
+  await expect(hideToggle(page)).toHaveAttribute('data-tip', `Hide case details  ${process.platform === 'darwin' ? '⌘ Shift L' : 'Ctrl+Shift+L'}`);
 
   await page.keyboard.press('Control+Shift+L');
   await expect(caseDetails(page)).toHaveCount(0);
@@ -332,7 +333,7 @@ test('the flag key can be cleared: the tip then has no key and the button no key
 
 test('the flag button names its key while it is bound', async ({ page }) => {
   await openDataset(page, datasetWith(CASES_CSV));
-  await expect(flagButton(page)).toHaveAttribute('data-tip', 'Flag for discussion  Shift+F');
+  await expect(flagButton(page)).toHaveAttribute('data-tip', `Flag for discussion  ${process.platform === 'darwin' ? 'Shift F' : 'Shift+F'}`);
   await expect(flagButton(page)).toHaveAttribute('aria-keyshortcuts', 'Shift+F');
 });
 

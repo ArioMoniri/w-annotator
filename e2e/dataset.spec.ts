@@ -983,7 +983,7 @@ test('the keyboard reaches the case details toggle, the flag and the note, in or
 
   const toggle = page.getByRole('button', { name: 'Hide case details' });
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-  await expect(toggle).toHaveAttribute('aria-keyshortcuts', 'Control+Shift+L');
+  await expect(toggle).toHaveAttribute('aria-keyshortcuts', `${process.platform === 'darwin' ? 'Meta' : 'Control'}+Shift+L`);
   await toggle.focus();
   const order: string[] = [];
   for (let i = 0; i < 80 && !order.includes('views'); i++) {
