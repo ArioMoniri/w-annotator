@@ -41,7 +41,7 @@ interface Sent {
   opts: SendOptions;
 }
 
-const relay = vi.hoisted(() => ({ clients: [] as { events: RoomEvents; sent: Sent[] }[] }));
+const relay = vi.hoisted(() => ({ clients: [] as { events: RoomEvents; sent: Sent[]; texts: unknown[] }[] }));
 
 vi.mock('./collab/client', async (importOriginal) => {
   const real = await importOriginal<typeof import('./collab/client')>();
@@ -59,10 +59,15 @@ vi.mock('./collab/client', async (importOriginal) => {
     ) {
       relay.clients.push(this);
     }
+    /** Text messages sent to the room server, kept so a test can look through them. */
+    texts: unknown[] = [];
     connect(): void {}
     setKey(): void {}
-    send(): void {}
-    request(): Promise<TextMessage> {
+    send(msg: unknown): void {
+      this.texts.push(msg);
+    }
+    request(msg: unknown): Promise<TextMessage> {
+      this.texts.push(msg);
       return Promise.resolve({ t: 'error', code: 'offline' });
     }
     sendFrame(kind: FrameKind, meta: Meta, body?: Uint8Array, opts: SendOptions = {}): boolean {
@@ -298,5 +303,77 @@ describe('a dataset case opened by the host of a room', () => {
     for (const v of session.getMask()!.data as Uint8Array) if (v) count[v] = (count[v] ?? 0) + 1;
     expect(count).toEqual({ 1: 2, 2: 5 });
     expect(store.get().toasts.some((t) => t.text.startsWith('Moved Pancreas'))).toBe(false);
+  });
+});
+
+describe('a host of a room with a dataset, its case table and a flagged case', () => {
+  /*
+   * Made-up table and note, each with a marker word: none of it may be in anything the room is sent.
+   * Pictures of slices for view-through-host guests are built from voxels, so the panel is never in them.
+   */
+  const TABLE_MARKER = 'ZQXTABLE';
+  const NOTE_MARKER = 'ZQXNOTE';
+  const S = 8;
+  const ct = () => writeVolume({ name: 'v', dims: [S, S, S], spacing: [1, 1, 1], origin: [0, 0, 0], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1], data: new Int16Array(S * S * S).fill(40) }, 'nii');
+  const file = (path: string, bytes: Uint8Array) => ({ path, onDisk: false, read: async () => bytes });
+  const csv = [
+    'file,study,patient,label,level,scanner,report',
+    `p1_0001_0000.nii,p1_0001,p1,PDAC,pathology,${TABLE_MARKER} A,"${TABLE_MARKER} report`,
+    'line two"',
+    `p1_0002_0000.nii,p1_0002,p1,non-PDAC,radiology,${TABLE_MARKER} B,`,
+    '',
+  ].join('\n');
+  function outFolder() {
+    const data = new Map<string, Uint8Array>();
+    return { name: 'out', files: [] as string[], data, read: async (name: string) => data.get(name) ?? null, write: async (name: string, bytes: Uint8Array) => void data.set(name, bytes) };
+  }
+  /** Everything sent to the room, as text: frame metadata, frame bodies byte for byte, and text messages. */
+  const everything = (c: (typeof relay.clients)[number]) =>
+    [...c.sent.flatMap((f) => [JSON.stringify(f.meta), f.body ? new TextDecoder('latin1').decode(f.body) : '']), ...c.texts.map((m) => JSON.stringify(m))].join('\n');
+
+  it.each(['shared', 'host-view'] as const)('in a %s room sends nothing of the table or the note', async (type) => {
+    const store = await import('./state/store');
+    const out = outFolder();
+    const files = [file('task/imagesTr/p1_0001_0000.nii', ct()), file('task/imagesTr/p1_0002_0000.nii', ct()), file('task/cases.csv', new TextEncoder().encode(csv))];
+    await session.openDataset(files, { output: out, case: 'p1_0001', start: 'own' });
+    await vi.waitFor(() => expect(store.get().dataset?.current).toBe('p1_0001'));
+    await settle();
+    expect(store.get().dataset?.table).toMatchObject({ state: 'ok' });
+    await session.toggleFlag();
+    session.setFlagNote(`tail ${NOTE_MARKER}`);
+    await settle();
+    expect(new TextDecoder().decode(out.data.get('w-annotator-progress.json'))).toContain(NOTE_MARKER);
+
+    const started = session.startRoom('Ann', type);
+    const client = relay.clients[0];
+    client.events.onWelcome(welcome(HOST, 'host', type), true);
+    await started;
+    await settle();
+    const ask = async () => {
+      client.events.onFrame(header(FrameKind.SyncRequest, VIEWER), { rid: 3, fp: 'another image' }, new Uint8Array(0));
+      if (type === 'host-view') {
+        client.events.onFrame(header(FrameKind.SliceRequest, GUEST), { t: 'describe', q: 1 }, new Uint8Array(0));
+        for (const axis of [0, 1, 2]) client.events.onFrame(header(FrameKind.SliceRequest, GUEST), { axis, index: 3, q: 2 }, new Uint8Array(0));
+      }
+      await settle();
+    };
+    await ask();
+    session.stepCase(1);
+    await vi.waitFor(() => expect(store.get().dataset?.current).toBe('p1_0002'));
+    await settle();
+    await session.toggleFlag();
+    session.setFlagNote(`second ${NOTE_MARKER}`);
+    await settle();
+    await ask();
+    session.stepCase(-1);
+    await vi.waitFor(() => expect(store.get().dataset?.current).toBe('p1_0001'));
+    await settle();
+    await ask();
+
+    expect(store.get().dataset?.flags.p1_0002.note).toBe(`second ${NOTE_MARKER}`);
+    if (type === 'host-view') expect(client.sent.filter((f) => f.kind === FrameKind.Slice && f.meta.t === 'slice').length).toBeGreaterThan(0);
+    const sent = everything(client);
+    expect(sent.length).toBeGreaterThan(0);
+    for (const word of [TABLE_MARKER, NOTE_MARKER, 'PDAC', 'pathology', 'cases.csv']) expect(sent, word).not.toContain(word);
   });
 });

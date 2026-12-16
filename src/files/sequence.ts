@@ -25,11 +25,16 @@ export const SEQUENCE_TYPES: readonly string[] = [
 
 /** The text as it is kept: one line, single spaces, no control characters, at most `MAX_SEQUENCE` long. Empty clears it. */
 export function cleanSequence(text: string): string {
+  return cleanLine(text, MAX_SEQUENCE);
+}
+
+/** One line of text: single spaces, no control characters, trimmed, at most `cap` long. */
+export function cleanLine(text: string, cap: number): string {
   // Tabs and line breaks count as spaces; every other control character is dropped.
   const printable = Array.from(text, (ch) => {
     const code = ch.codePointAt(0)!;
     if (/\s/.test(ch)) return ' ';
     return code < 0x20 || code === 0x7f ? '' : ch;
   }).join('');
-  return printable.replace(/ +/g, ' ').trim().slice(0, MAX_SEQUENCE).trim();
+  return printable.replace(/ +/g, ' ').trim().slice(0, cap).trim();
 }

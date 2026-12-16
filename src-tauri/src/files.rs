@@ -455,6 +455,35 @@ mod tests {
     }
 
     #[test]
+    fn a_case_table_beside_the_image_folder_is_readable_and_never_writable() {
+        // A dataset folder as picked: the image and label folders, and the case table beside them.
+        let tmp = TempDir::new("table");
+        let ds = tmp.0.join("group_01");
+        for dir in ["imagesTr", "labelsTr", "masks_group_01"] {
+            fs::create_dir_all(ds.join(dir)).unwrap();
+        }
+        fs::write(ds.join("imagesTr").join("p1_0001_0000.nii.gz"), b"i").unwrap();
+        fs::write(ds.join("labelsTr").join("p1_0001.nii.gz"), b"l").unwrap();
+        let table = ds.join("cases.csv");
+        fs::write(&table, b"file,label\np1_0001_0000.nii.gz,x\n").unwrap();
+
+        let allowed = Allowed::default();
+        let files = allowed.allow_dir(&ds).unwrap();
+        assert!(files.contains(&table));
+        assert!(allowed.check_read(&table).is_ok());
+        assert!(allowed.check_write(&table).is_err());
+        // A Save to folder inside the dataset folder opens nothing beside it for writing.
+        allowed.allow_out_dir(&ds.join("masks_group_01")).unwrap();
+        assert!(allowed.check_write(&table).is_err());
+
+        // Picking the image folder itself leaves the table one level up out of reach.
+        let only_images = Allowed::default();
+        only_images.allow_dir(&ds.join("imagesTr")).unwrap();
+        assert!(only_images.check_read(&table).is_err());
+        assert!(only_images.check_write(&table).is_err());
+    }
+
+    #[test]
     fn a_picked_output_folder_takes_new_files_directly_inside_it() {
         let tmp = TempDir::new("out");
         let out = tmp.0.join("labels_corrected");

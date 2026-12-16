@@ -173,7 +173,8 @@ jobs:
   macos-webkit-and-selftest:
     name: macOS (WebKit e2e, app self-test)
     runs-on: macos-latest
-    timeout-minutes: 40
+    # The WebKit suite alone takes about 38 minutes since the case details tests (#56).
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v5

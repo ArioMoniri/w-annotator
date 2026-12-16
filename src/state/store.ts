@@ -3,7 +3,8 @@ import type { Role, RoomKind, SegmentInfo } from '../collab/protocol';
 import type { SegmentStats } from '../mask/ops';
 import type { MaskRow } from '../mask/collection';
 import type { Dataset, StartFrom } from '../dataset/layout';
-import type { CaseProgress, LabelSet } from '../dataset/progress';
+import type { CaseFlag, CaseProgress, LabelSet } from '../dataset/progress';
+import type { CaseTable } from '../dataset/table';
 import type { PaintOver } from '../mask/paintOver';
 import type { ScissorsAction, ScissorsDepth, ScissorsShape } from '../mask/scissors';
 import { isCt, type MrWindows, type Voi, type WindowSet } from '../viewer/window';
@@ -122,8 +123,24 @@ interface State {
    * A dataset folder being worked through, case by case. `current` is the case on screen, if any;
    * `output` the name of the folder finished masks are saved into, and `progress` what is done there.
    * `labels` is where segment names come from: the label files, or the pancreas and lesions set.
+   * `table` is the dataset's `cases.csv`, read once as it opened; `flags` the cases flagged for
+   * discussion in the Save to folder, and `droppedNotes` the notes of flags taken off, kept in
+   * memory only so flagging again brings them back. `opening` is true while a case is opening.
+   * None of the table or notes is remembered for a reload or sent to a room.
    */
-  dataset: (Dataset & { current: string | null; start: StartFrom; labels: LabelSet; output: string | null; progress: Record<string, CaseProgress> }) | null;
+  dataset:
+    | (Dataset & {
+        current: string | null;
+        start: StartFrom;
+        labels: LabelSet;
+        output: string | null;
+        progress: Record<string, CaseProgress>;
+        table: CaseTable;
+        flags: Record<string, CaseFlag>;
+        droppedNotes: Record<string, string>;
+        opening: boolean;
+      })
+    | null;
   /** Name, unsaved state and segments below are those of the active mask. */
   maskName: string | null;
   dirty: boolean;
@@ -178,6 +195,8 @@ interface State {
   maximized: ViewId | null;
   activeView: ViewId;
   panelOpen: boolean;
+  /** The case details panel on the left is unfolded. Kept for the run of the app only, like `panelOpen`. */
+  casePanelOpen: boolean;
   slices: Record<string, { index: number; count: number }>;
   hover: Hover | null;
   voi: { lower: number; upper: number } | null;
@@ -245,6 +264,7 @@ export const useStore = create<State>(() => ({
   maximized: null,
   activeView: 'axial',
   panelOpen: true,
+  casePanelOpen: true,
   slices: {},
   hover: null,
   voi: null,

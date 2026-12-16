@@ -11,12 +11,12 @@ import type { FolderFile, OutputFolder } from './platform';
 
 vi.mock('./viewer/engine', () => new Proxy({}, { get: (_t, key) => (key === 'then' ? undefined : () => undefined), has: () => true }));
 
-const picker = vi.hoisted(() => ({ next: null as OutputFolder | null, copied: '', saveAs: null as string | null, saved: null as { name: string; bytes: Uint8Array } | null }));
+const picker = vi.hoisted(() => ({ next: null as OutputFolder | null, canPick: true, copied: '', saveAs: null as string | null, saved: null as { name: string; bytes: Uint8Array } | null }));
 vi.mock('./platform', async (importOriginal) => {
   const real = await importOriginal<typeof import('./platform')>();
   return {
     ...real,
-    canPickOutputFolder: () => true,
+    canPickOutputFolder: () => picker.canPick,
     pickOutputFolder: async () => picker.next,
     copyText: async (text: string) => {
       picker.copied = text;
@@ -66,6 +66,7 @@ beforeEach(async () => {
   session = await import('./session');
   store = await import('./state/store');
   picker.next = null;
+  picker.canPick = true;
   picker.saveAs = null;
   picker.saved = null;
   packer.offThread = 0;
@@ -1089,5 +1090,435 @@ describe('measurements', () => {
     await open();
     session.goToSegment(2);
     expect(store.get().stats[2].centre).toEqual([3.5, 3.5, 3.5]);
+  });
+});
+
+/*
+ * The case table and flags for discussion. Every table here is made up; a marker word in a cell
+ * or note makes it easy to tell that none of it went anywhere it should not.
+ */
+const MARKER = 'ZQXMARKER';
+const NOTE_MARKER = 'ZQXNOTE';
+const TABLE_CSV = [
+  'group,file,study,patient,source,label,level,scanner,size_mb,report',
+  `g1,p1_0001_0000.nii,p1_0001,p1,SYNTH,PDAC,pathology,${MARKER} A,1.0,"Line one, with comma`,
+  'line two"',
+  'g1,p1_0002_0000.nii,p1_0002,p1,SYNTH,non-PDAC,radiology,Synth B,1.1,',
+  'g1,p3_0001_0000.nii,p3_0001,p3,OTHER,non-PDAC,radiology,Synth C,0.9,',
+  '',
+].join('\n');
+
+/** A dataset of the given cases with a `cases.csv` beside the image folder; `reads` counts how often it was read. */
+function withTable(cases: Parameters<typeof dataset>[0], csv: string | Uint8Array = TABLE_CSV) {
+  const reads = { count: 0 };
+  const bytes = typeof csv === 'string' ? new TextEncoder().encode(csv) : csv;
+  const table: FolderFile = {
+    path: 'task/cases.csv',
+    onDisk: false,
+    read: async () => {
+      reads.count++;
+      return bytes;
+    },
+  };
+  return { files: [...dataset(cases), table], reads };
+}
+
+const TWO = [{ id: 'p1_0001', label: label(PANTHER) }, { id: 'p1_0002', label: label(PANTHER) }];
+const details = async () => (await import('./dataset/table')).detailsOf(store.get().dataset, store.get().image?.name);
+/** Every write of the progress file, as parsed JSON. */
+function counted(out: ReturnType<typeof folder>) {
+  const writes: string[] = [];
+  const write = out.write;
+  out.write = async (name, bytes) => {
+    if (name === 'w-annotator-progress.json') writes.push(new TextDecoder().decode(bytes));
+    await write(name, bytes);
+  };
+  return writes;
+}
+
+describe('the case table', () => {
+  it('is read once, when the dataset opens, and shows the open case’s row', async () => {
+    const { files, reads } = withTable(TWO);
+    await openDataset(files);
+    expect(reads.count).toBe(1);
+    expect(store.get().dataset?.table).toMatchObject({ state: 'ok', name: 'cases.csv' });
+    expect(await details()).toMatchObject({ state: 'ok', name: 'cases.csv', status: { label: 'PDAC', level: { name: 'level', value: 'pathology' } } });
+    session.stepCase(1);
+    await vi.waitFor(() => expect(store.get().dataset?.current).toBe('p1_0002'));
+    await settle();
+    expect(reads.count).toBe(1);
+    expect(await details()).toMatchObject({ status: { label: 'non-PDAC' } });
+  });
+
+  it('is none for a dataset without one, which opens as before', async () => {
+    await openDataset(dataset(TWO));
+    expect(store.get().dataset?.table).toEqual({ state: 'none', top: false });
+    expect(store.get().dataset?.current).toBe('p1_0001');
+  });
+
+  it('says what went wrong with no toast and nothing from the table in the console', async () => {
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((k) => vi.spyOn(console, k));
+    const bad = new Uint8Array([...new TextEncoder().encode(`study,note\np1_0001,${MARKER} `), 0xfe, 0xf0, 0x0a]);
+    await openDataset(withTable(TWO, bad).files);
+    expect(store.get().dataset?.table).toEqual({ state: 'error', name: 'cases.csv', error: 'encoding' });
+    expect(toasts()).toEqual([]);
+    const said = spies.flatMap((spy) => spy.mock.calls.map((args) => args.map(String).join(' ')));
+    expect(said.some((line) => line.includes(MARKER) || line.includes('cases.csv'))).toBe(false);
+    for (const spy of spies) spy.mockRestore();
+  });
+
+  it('says it could not be read when reading fails, and names the line of an unclosed quote', async () => {
+    const { files } = withTable(TWO);
+    files[files.length - 1].read = async () => {
+      throw new Error('gone');
+    };
+    await openDataset(files);
+    expect(store.get().dataset?.table).toEqual({ state: 'error', name: 'cases.csv', error: 'read' });
+    expect(toasts()).toEqual([]);
+    store.set({ dataset: null });
+    await openDataset(withTable(TWO, 'study,report\np1_0001,"open\n').files);
+    expect(store.get().dataset?.table).toEqual({ state: 'error', name: 'cases.csv', error: 'quote', line: 2 });
+  });
+
+  it('is let go of when the dataset or the image closes, and is never remembered for a reload', async () => {
+    await openDataset(withTable(TWO).files);
+    expect([...memory.values()].some((v) => v.includes(MARKER) || v.includes('PDAC'))).toBe(false);
+    session.closeDataset();
+    expect(store.get().dataset).toBeNull();
+    await openDataset(withTable(TWO).files);
+    session.closeImage(true);
+    expect(store.get().dataset).toBeNull();
+    expect([...memory.values()].some((v) => v.includes(MARKER))).toBe(false);
+  });
+});
+
+describe('a case tied to its image', () => {
+  it('shows nothing of the case before, and flags no case, when the next case fails to open', async () => {
+    const files = withTable(TWO).files;
+    const broken = files.find((f) => f.path === 'task/labelsTr/p1_0002.nii')!;
+    broken.read = async () => {
+      throw new Error('gone');
+    };
+    const out = folder();
+    await openDataset(files, out);
+    expect(await details()).toMatchObject({ status: { label: 'PDAC' } });
+    session.stepCase(1);
+    await vi.waitFor(() => expect(store.get().busy).toBeNull());
+    await settle();
+    expect(store.get().dataset?.current).toBeNull();
+    expect(store.get().dataset?.opening).toBe(false);
+    expect(await details()).toBeNull();
+    await session.toggleFlag();
+    expect(store.get().dataset?.flags).toEqual({});
+    expect(out.data.has('w-annotator-progress.json')).toBe(false);
+  });
+
+  it('shows nothing and flags nothing while a case is opening', async () => {
+    const files = withTable(TWO).files;
+    const next = files.find((f) => f.path === 'task/imagesTr/p1_0002_0000.nii')!;
+    let release: (() => void) | null = null;
+    const read = next.read;
+    next.read = () => new Promise((done) => (release = () => void read().then(done)));
+    const out = folder();
+    await openDataset(files, out);
+    session.stepCase(1);
+    await vi.waitFor(() => expect(release).not.toBeNull());
+    expect(store.get().dataset?.opening).toBe(true);
+    expect(await details()).toBeNull();
+    await session.toggleFlag();
+    expect(store.get().dataset?.flags).toEqual({});
+    release!();
+    await vi.waitFor(() => expect(store.get().dataset?.current).toBe('p1_0002'));
+    await settle();
+    expect(store.get().dataset?.opening).toBe(false);
+    expect(await details()).toMatchObject({ status: { label: 'non-PDAC' } });
+  });
+  it('ends on the case opened last when a second case is opened before the first is in', async () => {
+    const files = withTable([...TWO, { id: 'p2_0001' }]).files;
+    // The label of p1_0002 is slow to read (a big file, a slow disk).
+    const slow = files.find((f) => f.path === 'task/labelsTr/p1_0002.nii')!;
+    let release: (() => void) | null = null;
+    const read = slow.read;
+    slow.read = () => new Promise((done) => (release = () => void read().then(done)));
+    await openDataset(files, folder());
+    void session.openCase('p1_0002');
+    await vi.waitFor(() => expect(release).not.toBeNull());
+    void session.openCase('p2_0001');
+    await vi.waitFor(() => expect(store.get().dataset?.current).toBe('p2_0001'));
+    expect(store.get().dataset?.opening).toBe(false);
+    expect(store.get().busy).toBeNull();
+    release!();
+    await settle();
+    expect(store.get().image?.name).toBe('p2_0001_0000.nii');
+    expect(store.get().dataset?.current).toBe('p2_0001');
+    expect(store.get().dataset?.opening).toBe(false);
+    // p2_0001 has no label and no row: the mask of p1_0002 is not put on it, nor its row beside it.
+    expect(values()).toEqual({});
+    expect(await details()).toMatchObject({ state: 'missing' });
+  });
+});
+
+describe('flags for discussion', () => {
+  it('writes the progress file at once, and unflagging takes the entry out', async () => {
+    const out = folder();
+    await openDataset(withTable(TWO).files, out);
+    await session.toggleFlag();
+    expect(store.get().dataset?.flags.p1_0001.at).toEqual(expect.any(String));
+    expect(progressIn(out).flags).toEqual({ p1_0001: { at: store.get().dataset!.flags.p1_0001.at } });
+    expect(progressIn(out).cases).toEqual({});
+    await session.toggleFlag();
+    expect(store.get().dataset?.flags).toEqual({});
+    expect('flags' in progressIn(out)).toBe(false);
+  });
+
+  it('writes a note at once, cleaned, and nothing for an unchanged note', async () => {
+    const out = folder();
+    await openDataset(withTable(TWO).files, out);
+    await session.toggleFlag();
+    const at = store.get().dataset!.flags.p1_0001.at;
+    const writes = counted(out);
+    session.setFlagNote('  Duct or vessel\nat the tail? ');
+    await settle();
+    expect(progressIn(out).flags).toEqual({ p1_0001: { at, note: 'Duct or vessel at the tail?' } });
+    expect(writes).toHaveLength(1);
+    session.setFlagNote('Duct or vessel at the tail?');
+    await settle();
+    expect(writes).toHaveLength(1);
+  });
+
+  it('keeps a note for the case it was written for, not the one on screen', async () => {
+    const out = folder();
+    await openDataset(withTable(TWO).files, out);
+    await session.toggleFlag();
+    session.stepCase(1);
+    await vi.waitFor(() => expect(store.get().dataset?.current).toBe('p1_0002'));
+    await settle();
+    session.setFlagNote('written on the first case', 'p1_0001');
+    await settle();
+    expect(progressIn(out).flags).toEqual({ p1_0001: { at: expect.any(String), note: 'written on the first case' } });
+    // Without a flag there is no note to keep.
+    session.setFlagNote('nothing to keep');
+    await settle();
+    expect(Object.keys(progressIn(out).flags as object)).toEqual(['p1_0001']);
+  });
+
+  it('brings a note back when the same case is flagged again in the same dataset', async () => {
+    const out = folder();
+    await openDataset(withTable(TWO).files, out);
+    await session.toggleFlag();
+    session.setFlagNote(`tail ${NOTE_MARKER}`);
+    await session.toggleFlag();
+    expect('flags' in progressIn(out)).toBe(false);
+    await session.toggleFlag();
+    expect(progressIn(out).flags).toEqual({ p1_0001: { at: expect.any(String), note: `tail ${NOTE_MARKER}` } });
+    // A note taken off is kept in memory only.
+    expect([...memory.values()].some((v) => v.includes(NOTE_MARKER))).toBe(false);
+  });
+
+  it('stays through Done, Skip, a sequence type and a change of segment names', async () => {
+    const out = folder();
+    await openDataset(withTable([...TWO, { id: 'p2_0001', label: label(PANTHER) }]).files, out);
+    await session.toggleFlag();
+    session.setFlagNote('first');
+    await session.finishCase();
+    await vi.waitFor(() => expect(store.get().dataset?.current).toBe('p1_0002'));
+    await settle();
+    await session.toggleFlag();
+    await session.skipCase(true);
+    await vi.waitFor(() => expect(store.get().dataset?.current).toBe('p2_0001'));
+    await settle();
+    session.setSequence('T2');
+    session.setSegmentNames('pancreas');
+    await settle();
+    const p = progressIn(out);
+    expect(p.cases.p1_0001.status).toBe('done');
+    expect(p.cases.p1_0002.status).toBe('skipped');
+    expect(p.labels).toBe('pancreas');
+    expect(p.flags).toEqual({ p1_0001: { at: expect.any(String), note: 'first' }, p1_0002: { at: expect.any(String) } });
+    expect(Object.keys(p)).toEqual(['version', 'dataset', 'labels', 'flags', 'cases']);
+  });
+
+  it('leaves a flagged case with no status to do for Done and next', async () => {
+    const out = folder();
+    const three = [...TWO, { id: 'p2_0001', label: label(PANTHER) }];
+    await openDataset(withTable(three).files, out);
+    session.stepCase(1);
+    await vi.waitFor(() => expect(store.get().dataset?.current).toBe('p1_0002'));
+    await settle();
+    await session.toggleFlag();
+    session.stepCase(-1);
+    await vi.waitFor(() => expect(store.get().dataset?.current).toBe('p1_0001'));
+    await settle();
+    await session.finishCase();
+    await vi.waitFor(() => expect(store.get().dataset?.current).toBe('p1_0002'));
+  });
+
+  it('keeps the case done in the file when it is flagged while Done is writing', async () => {
+    const out = folder();
+    await openDataset(withTable(TWO).files, out);
+    const write = out.write;
+    let release: (() => void) | null = null;
+    out.write = async (name, bytes) => {
+      // The first write of the progress file, Done's, waits until the flag is set.
+      if (name === 'w-annotator-progress.json' && !release) await new Promise<void>((done) => (release = done));
+      await write(name, bytes);
+    };
+    const done = session.finishCase();
+    await vi.waitFor(() => expect(release).not.toBeNull());
+    expect(store.get().dataset?.current).toBe('p1_0001');
+    const flagged = session.toggleFlag();
+    await settle();
+    release!();
+    await Promise.all([done, flagged]);
+    await settle();
+    const p = progressIn(out);
+    expect(p.cases.p1_0001?.status).toBe('done');
+    expect(Object.keys(p.flags as object)).toEqual(['p1_0001']);
+  });
+
+  it('keeps the flags in memory and says so when the file cannot be written', async () => {
+    const out = folder();
+    await openDataset(withTable(TWO).files, out);
+    out.write = async () => {
+      throw new Error('read only');
+    };
+    await session.toggleFlag();
+    await settle();
+    expect(store.get().dataset?.flags.p1_0001).toBeTruthy();
+    expect(toasts()).toContain("Couldn't write to out. Check that the folder is writable.");
+  });
+});
+
+describe('flags and the Save to folder', () => {
+  it('asks for a Save to folder with Only look; Cancel leaves the case unflagged', async () => {
+    await openDataset(withTable(TWO).files);
+    picker.next = null;
+    await session.toggleFlag();
+    expect(store.get().dataset?.flags).toEqual({});
+    const out = folder();
+    picker.next = out;
+    await session.toggleFlag();
+    expect(store.get().dataset?.output).toBe('out');
+    expect(Object.keys(progressIn(out).flags as object)).toEqual(['p1_0001']);
+  });
+
+  it('flags the case when the folder picked already has it flagged', async () => {
+    await openDataset(withTable(TWO).files);
+    const out = folder({ 'w-annotator-progress.json': JSON.stringify({ version: 1, dataset: 'task', flags: { p1_0001: { at: AT_EARLIER, note: 'kept' } }, cases: {} }) });
+    picker.next = out;
+    await session.toggleFlag();
+    expect(store.get().dataset?.flags).toEqual({ p1_0001: { at: AT_EARLIER, note: 'kept' } });
+  });
+
+  it('does not flag in a browser that cannot save into a folder, and says so', async () => {
+    await openDataset(withTable(TWO).files);
+    picker.canPick = false;
+    await session.toggleFlag();
+    expect(store.get().dataset?.flags).toEqual({});
+    expect(toasts()).toContain("This browser can't save into a folder. Use the desktop app, or Edge or Chrome.");
+  });
+
+  it('takes the flags of a folder picked, names them, and replaces them with another folder’s', async () => {
+    const earlier = folder({
+      'w-annotator-progress.json': JSON.stringify({ version: 1, dataset: 'task', flags: { p1_0002: { at: AT_EARLIER, note: 'look' } }, cases: { p1_0001: { status: 'done', at: AT_EARLIER } } }),
+    });
+    await openDataset(withTable(TWO).files, earlier);
+    expect(store.get().dataset?.flags).toEqual({ p1_0002: { at: AT_EARLIER, note: 'look' } });
+    expect(toasts()).toContain('out already has 1 done, 0 skipped and 1 flagged. They keep their status.');
+    const other = folder({ 'w-annotator-progress.json': JSON.stringify({ version: 1, dataset: 'task', flags: { p1_0001: { at: AT_EARLIER } }, cases: {} }) });
+    other.name = 'other';
+    picker.next = other;
+    await session.chooseOutputFolder();
+    expect(store.get().dataset?.flags).toEqual({ p1_0001: { at: AT_EARLIER } });
+    expect(toasts()).toContain('other already has 0 done, 0 skipped and 1 flagged. They keep their status.');
+    picker.next = folder();
+    await session.chooseOutputFolder();
+    expect(store.get().dataset?.flags).toEqual({});
+  });
+
+  it('keeps the words of the toast as they were with nothing flagged', async () => {
+    await openDataset(withTable(TWO).files, folder({ 'w-annotator-progress.json': JSON.stringify({ version: 1, dataset: 'task', cases: { p1_0001: { status: 'skipped', at: AT_EARLIER } } }) }));
+    expect(toasts()).toContain('out already has 0 done and 1 skipped. They keep their status.');
+  });
+
+  it('comes back from the Save to folder after a reload', async () => {
+    const out = folder({ 'w-annotator-progress.json': JSON.stringify({ version: 1, dataset: 'task', flags: { p1_0002: { at: AT_EARLIER } }, cases: {} }) });
+    await session.openDataset(withTable(TWO).files, { output: out, case: 'p1_0002', start: 'own' });
+    await vi.waitFor(() => expect(store.get().dataset?.current).toBe('p1_0002'));
+    await settle();
+    expect(store.get().dataset?.flags).toEqual({ p1_0002: { at: AT_EARLIER } });
+  });
+  it('gives the case on screen the names of a folder picked to flag it, as Choose folder does', async () => {
+    await openDataset(dataset([{ id: 'p1_0001', label: label(PANTHER) }]));
+    expect(rows()).toEqual(['1 Segment 1', '2 Segment 2']);
+    const out = folder({ 'w-annotator-progress.json': PRESET });
+    picker.next = out;
+    await session.toggleFlag();
+    await settle();
+    expect(store.get().dataset?.labels).toBe('pancreas');
+    expect(rows()).toEqual(PANCREAS_ROWS);
+    expect(values()).toEqual({ 1: 2, 3: 5 });
+    expect(Object.keys(store.get().dataset!.flags)).toEqual(['p1_0001']);
+    expect(Object.keys(progressIn(out).flags as object)).toEqual(['p1_0001']);
+  });
+
+  it('does not carry a note taken off in one Save to folder into another', async () => {
+    const a = folder();
+    await openDataset(withTable(TWO).files, a);
+    await session.toggleFlag();
+    session.setFlagNote(`written for folder A ${NOTE_MARKER}`);
+    await session.toggleFlag();
+    const b = folder();
+    b.name = 'b';
+    picker.next = b;
+    await session.chooseOutputFolder();
+    await session.toggleFlag();
+    await settle();
+    expect(progressIn(b).flags).toEqual({ p1_0001: { at: expect.any(String) } });
+    expect(store.get().dataset?.flags.p1_0001.note).toBeUndefined();
+  });
+});
+
+const AT_EARLIER = '2026-12-01T08:00:00.000Z';
+
+describe('Zip for email with flags', () => {
+  it('sends the flags and notes in the progress file, and never the case table', async () => {
+    const { unzipSync } = await import('fflate');
+    const out = folder();
+    await openDataset(withTable(TWO).files, out);
+    await session.toggleFlag();
+    session.setFlagNote(`tail ${NOTE_MARKER}`);
+    await settle();
+    await session.zipOutput();
+    await vi.waitFor(() => expect(picker.saved).not.toBeNull());
+    const entries = unzipSync(picker.saved!.bytes);
+    const names = Object.keys(entries);
+    expect(names.some((n) => /cases\.csv$/i.test(n))).toBe(false);
+    const progress = JSON.parse(new TextDecoder().decode(entries[names.find((n) => n.endsWith('w-annotator-progress.json'))!]));
+    expect(progress.flags).toEqual({ p1_0001: { at: expect.any(String), note: `tail ${NOTE_MARKER}` } });
+    for (const bytes of Object.values(entries)) {
+      const text = new TextDecoder().decode(bytes);
+      expect(text.includes(MARKER) || text.includes('PDAC') || text.includes('Line one')).toBe(false);
+    }
+  });
+
+  it('waits for a note or flag still being written, so the zip holds it', async () => {
+    const { unzipSync } = await import('fflate');
+    const out = folder();
+    await openDataset(withTable(TWO).files, out);
+    // A slow disk: each write takes a moment.
+    const write = out.write;
+    out.write = async (name, bytes) => {
+      await new Promise((r) => setTimeout(r, 30));
+      await write(name, bytes);
+    };
+    await session.toggleFlag();
+    // Leaving the note by a click on Zip for email keeps the note, then zips.
+    session.setFlagNote(`tail ${NOTE_MARKER}`);
+    await session.zipOutput();
+    await vi.waitFor(() => expect(picker.saved).not.toBeNull());
+    const entries = unzipSync(picker.saved!.bytes);
+    const progress = JSON.parse(new TextDecoder().decode(entries[Object.keys(entries).find((n) => n.endsWith('w-annotator-progress.json'))!]));
+    expect(progress.flags).toEqual({ p1_0001: { at: expect.any(String), note: `tail ${NOTE_MARKER}` } });
   });
 });

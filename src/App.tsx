@@ -5,10 +5,11 @@ import * as session from './session';
 import * as windowing from './windowing';
 import { DROP_TEXT, dropHint } from './files/roles';
 import { fileRows } from './mask/collection';
-import { actionFor, comboFromEvent, escapeGoesTo, useShortcuts, type ActionId } from './state/shortcuts';
+import { actionFor, casePanelKeyActs, comboFromEvent, escapeGoesTo, useShortcuts, type ActionId } from './state/shortcuts';
 import { EDIT_TOOLS, get, set, toast, useStore, type ToolId } from './state/store';
 import { fitAll, initEngine, scrollSlices } from './viewer/engine';
 import { EmptyState } from './ui/EmptyState';
+import { CasePanel } from './ui/CasePanel';
 import { ReportDialog } from './ui/ReportDialog';
 import { noteImagePaths, startRecovery } from './recovery';
 import { OptionsStrip } from './ui/OptionsStrip';
@@ -104,6 +105,9 @@ function useHotkeys() {
       'layout.two': () => chooseLayout('two'),
       'layout.single': () => chooseLayout('single'),
       'view.panel': () => set({ panelOpen: !get().panelOpen }),
+      'view.casePanel': () => {
+        if (casePanelKeyActs({ dataset: !!get().dataset, dragging })) set({ casePanelOpen: !get().casePanelOpen });
+      },
       'edit.undo': () => session.undo(),
       'edit.redo': () => session.redo(),
       'file.openImage': () => pickImage(),
@@ -111,6 +115,7 @@ function useHotkeys() {
       'dataset.next': () => session.stepCase(1),
       'dataset.previous': () => session.stepCase(-1),
       'dataset.done': () => void session.finishCase(),
+      'dataset.flag': () => void session.toggleFlag(),
       'file.save': () => void session.saveMask(),
       'help.shortcuts': () => set({ settings: get().settings === 'shortcuts' ? null : 'shortcuts' }),
       'app.settings': () => set({ settings: get().settings ? null : 'profile' }),
@@ -243,6 +248,8 @@ export function App() {
   const hasImage = useStore((s) => !!s.image);
   const imageName = useStore((s) => s.image?.name);
   const panelOpen = useStore((s) => s.panelOpen);
+  // The case details take their column as soon as a dataset opens, before its first case is fitted.
+  const caseOpen = useStore((s) => !!s.dataset && s.casePanelOpen);
   const dragged = useFileDrop();
   const dragging = dragged !== null;
   useHotkeys();
@@ -285,7 +292,7 @@ export function App() {
   }, []);
 
   return (
-    <div className="app" data-empty={!hasImage} data-panel={panelOpen ? 'open' : 'closed'}>
+    <div className="app" data-empty={!hasImage} data-panel={panelOpen ? 'open' : 'closed'} data-case={caseOpen ? 'open' : 'closed'}>
       <TopBar />
       {hasImage ? (
         <>
@@ -293,6 +300,7 @@ export function App() {
           <OptionsStrip />
           <RoomBar />
           <RecoveryBar />
+          {caseOpen && <CasePanel />}
           <Viewports />
           {panelOpen && <SegmentsPanel />}
           <StatusBar />

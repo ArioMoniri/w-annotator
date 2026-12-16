@@ -18,22 +18,22 @@ Assumptions to confirm with engineering are marked **[assumption]**.
 
 ## 2. Layout
 
-Minimum window 1024 × 640. All sizes in CSS px.
+Minimum window 1024 × 640 for the web build. The desktop window can be made as small as 960 × 600 (`tauri.conf.json`), and the layout is checked there too. All sizes in CSS px.
 
 ```
-┌──────────────────────────────────────────────────────────────────────────┐
-│ TOP BAR  44                                                              │
-├────┬──────────────────────────────────────────────────────┬──────────────┤
-│    │ TOOL OPTIONS STRIP  40                               │              │
-│ T  ├──────────────────────────┬───────────────────────────┤  RIGHT PANEL │
-│ O  │ Axial                    │ Sagittal                  │  264         │
-│ O  │                          │                           │  Segments    │
-│ L  ├──────────────────────────┼───────────────────────────┤              │
-│ 48 │ Coronal                  │ 3D                        │              │
-│    │                          │                           │              │
-├────┴──────────────────────────┴───────────────────────────┴──────────────┤
-│ STATUS BAR  26                                                           │
-└──────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ TOP BAR  44                                                                  │
+├────┬─────────────────────────────────────────────────────────┬───────────────┤
+│    │ TOOL OPTIONS STRIP  40 (spans the case details column)  │               │
+│ T  ├──────────┬────────────────────────┬─────────────────────┤  RIGHT PANEL  │
+│ O  │ CASE     │ Axial                  │ Sagittal            │  264          │
+│ O  │ DETAILS  │                        │                     │  Segments     │
+│ L  │ 240      ├────────────────────────┼─────────────────────┤               │
+│ 48 │ (dataset │ Coronal                │ 3D                  │               │
+│    │  only)   │                        │                     │               │
+├────┴──────────┴────────────────────────┴─────────────────────┴───────────────┤
+│ STATUS BAR  26                                                               │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
 CSS grid on the app shell:
@@ -41,17 +41,21 @@ CSS grid on the app shell:
 ```css
 .app {
   display: grid;
-  grid-template-columns: var(--rail-w) minmax(0, 1fr) var(--panel-w);
+  grid-template-columns: var(--rail-w) var(--case-w) minmax(0, 1fr) var(--panel-w);
   grid-template-rows: var(--topbar-h) var(--strip-h) minmax(0, 1fr) var(--status-h);
   grid-template-areas:
-    "top   top   top"
-    "rail  strip panel"
-    "rail  view  panel"
-    "stat  stat  stat";
+    "top   top   top   top"
+    "rail  strip strip panel"
+    "rail  case  view  panel"
+    "stat  stat  stat  stat";
   height: 100vh; background: var(--bg-app);
 }
 .app[data-panel="closed"] { --panel-w: 0px; }
+.app:not([data-case="open"]) { --case-w: 0px; }
+/* With a recovery or room-review bar: 'rail strip strip panel' 'rail case recover panel' 'rail case view panel' */
 ```
+
+`data-case="open"` when a dataset is open and the case details are not folded; whether an image is open is not a condition, so the column is in the grid before the first case is fitted. Space for the views with both panels open: 472 px at 1024 wide, 408 at 960.
 
 ### 2.1 Top bar — 44 high, `--bg-surface`, bottom border
 
@@ -59,7 +63,7 @@ Left to right. The bar is the window drag region (`data-tauri-drag-region`); eve
 
 | Slot | Content | Size |
 |---|---|---|
-| Left | **File name** button: `chest_ct_014.nii.gz` + unsaved dot (6px, `--text-2`). Opens the File menu. Mask name follows in `--text-3` after a `·`. Truncate middle, max 320 wide. | 28 high |
+| Left | While a dataset is open: the **case details toggle** first, an icon button with `PanelLeft` 16, 8 before the File name (see 2.8). Then the **File name** button: `chest_ct_014.nii.gz` + unsaved dot (6px, `--text-2`). Opens the File menu. Mask name follows in `--text-3` after a `·`. Truncate middle, max 320 wide; with the toggle there, at most `calc(50vw - 84px - 8px - var(--topbar-lead))`, so it stops 8 short of the centred layout switcher (`--topbar-lead` is the 44 px taken before it). | 28 high |
 | Centre | **Layout switcher**: 5-option segmented icon control — 2 × 2, 1 large + 3 stacked, 3 side by side, 2 side by side, Single. Each icon is the layout drawn small. Centred on the bar, whatever is to its left and right. `Mod+1` … `Mod+5`, rebindable. | 28 high, 32 per segment |
 | Right | **Avatar stack** (only when in a room) → **Room button** → **Panel toggle** (icon). | 28 high, 8 gap |
 
@@ -186,6 +190,13 @@ The image row always carries a **sequence type** chip at its right end, before t
 - In a dataset, moving on from a case still as it opened (no edits, no other mask unsaved) does not ask to save, and Skip does not ask. A case started from another scan's label still asks, because that label is new for this case.
 - With the Dataset section open on a short window, the case list gives way first, down to 52 px (it scrolls), so Segments keeps its four rows and the footer in sight from 720 px tall up. Below 720 the segment list gives way too, so no section overlaps another down to the desktop window’s least height of 600.
 
+**Flags in the Dataset section.**
+
+- A case flagged for discussion ends its row with `Flag` 12 in `--text-2`, pushed right (8 after `no label` when both are there). The row has `data-flagged="true"`; its accessible name adds `flagged` last (`p1_0002, done, flagged`) and its tooltip a second line, `Flagged` or `Flagged: {note}`. Rows not flagged keep their name exactly.
+- The counts line adds ` · {f} flagged` only when f > 0. Each `{n} word` pair never wraps inside; the line may take a second line, and the extra height comes from the case list first.
+- `Zip for email…` is enabled when done + skipped + flagged > 0.
+- No filter, no sort by flag, no menu item.
+
 ### 2.6 Status bar — 26 high, `--bg-surface`, top border
 
 11px mono, tabular numerals, `--text-2`, items 16 apart. Values update live under the pointer; show `—` when the pointer is outside a viewport. Each item has a fixed min-width so the bar does not jitter.
@@ -228,6 +239,34 @@ Rail, strip, right panel and status bar are hidden; only the top bar (app name, 
 - The whole window is the real drop target; the box is the affordance. Once an image is open, dragging a file over the app shows a full-window overlay: `Drop to add as mask` or `Drop to replace image`, decided by file type and dimensions.
 
 ---
+
+### 2.8 Case details (left) — 240 wide, `--bg-surface`, right border, foldable (Mod+Shift+L)
+
+Shown only while a dataset folder is open: what the dataset's own `cases.csv` says about the case on screen, its flag for discussion and note. `<aside class="casepanel" aria-label="Case details">`, grid-area `case`, under the options strip and left of the views; never the class `panel` (that is the right panel). `z-index: 19`, one below the rail. Folded means unmounted at width 0, as the right panel. The fold lasts for the run of the app, across cases and datasets, and is not saved.
+
+```
+┌ 100000_00001                 [⚑] ┐  header 40, pinned, the only rule
+│ [ Add a note                  ]  │  only while flagged, 28–88 high
+│ Saved with your progress and…    │  helper, only while the note has focus
+│ From cases.csv                   │  caption 12/16 500 --text-3
+│ PDAC                             │  15/22 600 --text-1
+│ level: pathology                 │  12/16 --text-2
+│ patient   p1                     │  dl 88 | 8 | 1fr: key 12/16 --text-3, value 13/20 --text-1
+│ scanner   Synth A                │
+│ Report                           │  h3 13/20 600
+│ Line one, with comma             │  13/20 --text-1, pre-wrap, selectable
+└──────────────────────────────────┘
+```
+
+- **Header** 40 high, `padding: 0 6px 0 12px`, gap 8, bottom border. The case id (13/20 600, cut in the middle so its end stays in sight, full id in `title`), or `No case open` in `--text-3` 400 when a dataset is open with no case on screen. At the right the **flag**: `.iconbtn` 28 with `Flag` 16, name `Flag for discussion` in both states, state in `aria-pressed`; tooltip with the key chip (`Shift+F`) and `aria-keyshortcuts` only while a key is bound. Pressed: `--accent-soft` background, `--accent` icon filled, hover keeps it. After a mouse click it gives focus back. Its tooltip is end-aligned (`data-tip-align="end"`), so it grows to the left over the panel and is never cut off; the panel itself clips nothing (only the body scrolls). With no case open: `aria-disabled`, `--text-disabled`, tooltip `Open a case from the dataset to flag it.`
+- **While a case opens** the header id and the body are blank, the flag keeps its rest look and does nothing, and nothing slides. The panel takes its case only from the case on screen, and shows it only while that case's own image is the one shown, so one case's values never sit beside another case's image. When a second case is picked before the first is in, the one picked last is the one that opens.
+- **Body** scrolls, padding 12, gap 16, groups separated by spacing alone. First the **note** (only while flagged): a textarea of one line growing to four (28–88, then it scrolls), 200 characters, `--bg-raised`, 1px `--border-control`, radius `--radius-sm`, `--accent` border and focus ring on `:focus-visible`, placeholder `Add a note`, name `Note for the discussion`. While it has focus a helper line (12/16 `--text-3`, linked with `aria-describedby`) says where the note goes. Enter or leaving keeps it and writes the file; Enter never adds a line break; Esc puts it back. Pasted line breaks become spaces. Mod+Enter keeps it, then Done and next. Every other key stays in the field, as in the app's other text fields: Ctrl+Z (⌘Z), the layout keys and the fold key do nothing to the app while typing. Text not yet kept is kept when the field goes away by any other path. The field belongs to one case and one Save to folder: after another Save to folder is chosen it shows that folder's note.
+- **Table block**, when the table has the case: caption `From {table}`, then the status (the `label` cell as written, then `{level header}: {value}`, with a hidden `. ` between), then the other columns in file order as a `dl`. Hidden: empty cells, cells equal to the case id or image name, `label`, `report`, `level` while a status shows, columns with one value in every row of a table of 2 or more rows, and `size_mb`. No colour coding.
+- **Report**, when the table has a `report` column: a section labelled by its `h3` `Report`, the cell as written with its line breaks, or `No report for this case.` in `--text-3`.
+- Values, status and report are selectable (`user-select: text`); keys, values and report wrap anywhere, so nothing widens the panel. Everything renders as text, never as HTML.
+- **Empty and error states** (6.13): a first line 13/20 `--text-2`, a second 12/16 `--text-3` 4 below. No icon, no dialog; the header and flag still work.
+- **Toggle** in the top bar (2.1): `Hide case details` / `Show case details`, `aria-pressed`, `aria-keyshortcuts`. At the window's left edge, so its tooltip is start-aligned (`data-tip-align="start"`, new) and grows to the right. Key `Mod+Shift+L`, ignored while a pointer button is down (a stroke, pan or drag), and with no dataset open.
+- The update note and the progress note sit at `calc(var(--rail-w) + var(--case-w) + 12px)`, never on the panel.
 
 ## 3. Design tokens
 
@@ -295,7 +334,8 @@ Rail, strip, right panel and status bar are hidden; only the top bar (app name, 
 
   /* ── Layout ───────────────────────────────────── */
   --topbar-h: 44px;  --strip-h: 40px;  --status-h: 26px;
-  --rail-w:   48px;  --panel-w: 264px; --view-gap: 2px;
+  --rail-w:   48px;  --panel-w: 264px; --case-w: 240px; --view-gap: 2px;
+  /* --case-w is 0 when no dataset is open or the case details are folded. 240 is to be looked at again when report text arrives. */
   --control-h: 28px; --control-h-lg: 36px; --row-h: 32px;
 
   /* ── Radii ────────────────────────────────────── */
@@ -543,6 +583,8 @@ Exits are always one step faster than entrances. Travel distances stay at or und
 |---|---|---|
 | **Right panel collapse** | Panel is taken out of grid flow and slides `translateX(0 → 100%)` with opacity 1 → 0. On `transitionend`, set `--panel-w: 0` and resize the canvases once. | `--dur-slow`, `--ease-in` |
 | **Right panel expand** | Set `--panel-w` and resize canvases first (one frame), then slide the panel in `translateX(16px → 0)`, opacity 0 → 1. | `--dur-slow`, `--ease-out` |
+| **Case panel expand** | Only when unfolded by the toggle or the key: `--case-w` is set and the canvases resize once (every view keeps its mm per pixel and centre), then the panel slides in `case-in`, `translateX(-16px → 0)`, opacity 0 → 1, from under the rail. Never when a dataset opens, on a case change, or while a case is opening. The image is never animated. | `--dur-slow`, `--ease-out` |
+| **Case panel collapse** | Instant: unmounted, `--case-w: 0`, canvases resize once. | — |
 | **Tool option strip swap** | Outgoing controls fade out; incoming fade in with `translateY(4px → 0)`. Strip height and tool name position do not change. Rapid hotkey presses cancel in-flight swaps and show the latest immediately. | out `--dur-instant` `--ease-in`, then in `--dur-fast` `--ease-out` |
 | **Active tool indicator** | The 2px accent bar slides vertically between buttons (`transform`). | `--dur-fast`, `--ease-in-out` |
 | **Viewport maximise / restore** | Layout swaps instantly; canvases resize once. Then the active viewport's 1px accent outline fades from 100 % to its resting state and corner labels fade in. No scaling of the cell. | outline `--dur-slow` `--ease-out`; labels `--dur-fast` |
@@ -602,6 +644,7 @@ Sentence case. No exclamation marks, no "please", no "oops", no "successfully". 
 | Room button tooltip | Start or join a room |
 | Room pill tooltip | Room KDR-482 · 3 people |
 | Panel toggle tooltip | Hide segments `Mod+\` / Show segments `Mod+\` |
+| Case details toggle (dataset open) | Hide case details `Mod+Shift+L` / Show case details `Mod+Shift+L` (also the accessible name, without the key) |
 
 ### 6.2 Tool tooltips (name + key)
 
@@ -680,7 +723,7 @@ Disabled edit tool tooltip: `Add a segment to start editing.`
 | Window menu | Presets for · CT · MR · (presets) · Auto · Full range · Save current as preset… · Remove preset Site lung |
 | Save dialog | Save window as preset · Name · Cancel · Save · Give the preset a name. · There is already a preset called Lung. Choose another name. · You can keep 12 presets. Remove one to save another. |
 | Zoom menu | Zoom in · Zoom out · Fit · Actual size (tooltip: One image pixel on one screen pixel) |
-| Shortcut list | Next window preset · Previous window preset · Brighter · Darker · More contrast · Less contrast · Zoom in · Zoom out · Fit to view · mouse: Brightness and contrast, with the Window / Level tool — Two-finger scroll · Window from a box, with the Window / Level tool — Ctrl-drag (⌘-drag) · Range from a box, with the Threshold brush — Ctrl-drag (⌘-drag) · Erase all (Segments, no key until one is chosen, shown as —) |
+| Shortcut list | Next window preset · Previous window preset · Brighter · Darker · More contrast · Less contrast · Zoom in · Zoom out · Fit to view · mouse: Brightness and contrast, with the Window / Level tool — Two-finger scroll · Window from a box, with the Window / Level tool — Ctrl-drag (⌘-drag) · Range from a box, with the Threshold brush — Ctrl-drag (⌘-drag) · Erase all (Segments, no key until one is chosen, shown as —) · Show or hide case details `Mod+Shift+L` · Flag for discussion `Shift+F` (View and file) |
 | Two-finger scroll setting, help | On a trackpad. When it pans, hold Shift to change slice. With the Window / Level tool it changes brightness and contrast, and Shift changes slice. |
 
 ### 6.7 Empty state and drag-drop
@@ -701,8 +744,8 @@ Disabled edit tool tooltip: `Add a segment to start editing.`
 | Mask confirm (Open image picked a file of segment labels while an image is open) | Add 10000_0001.mha as a mask? · Its values are segment labels. It can also open in place of 10000_0001_0000.mha. (unsaved: Its values are segment labels. Replacing the image instead loses unsaved mask changes.) · Replace image (not in a room) · Cancel · Add as mask |
 | Labels opened as the image | 10000_0001.mha holds segment labels. To edit them, open them on their scan. · Pick scan |
 | Files section | Files · New mask · Edit {name} · Hide / Show · Dim image / Show image at full brightness · Make active · Save… · Erase all… (mask being edited only; disabled tooltip: The mask is empty. / This works on the whole mask, which stays on the host's computer.) · Sequence type chip (image row; `Type` until set, tooltip `Set the sequence type` / `Sequence: {type}`; list ends with `Other…` and `Clear`; field `Sequence type`, placeholder `Any sequence`) · Use as mask on a scan… (image row, when it holds segment labels) · Show in Finder / Explorer / folder · Close · Close image |
-| Dataset section (above Files, while a dataset folder is open) | Dataset · {n} / {total} · {folder name} · Previous case / Next case (Alt+↑ / Alt+↓) · Close dataset · Start from: This scan’s label / First scan’s label · Segment names: From the files / Pancreas and lesions · Save to: Choose folder… / {folder} Change… · {d} done · {s} skipped · {l} left · Zip for email… (tip: One file of the saved masks and the progress, to attach to an email) · Skip · Done and next (Mod+Enter; tip: Save to the folder and open the next case) · patient ids, each with its scan numbers and ✓ done or – skipped · {case}, no label · On opening a dataset, before the first case: desktop folder dialog `Choose where to save the masks, or Cancel to only look`; in a browser a dialog `Where should the masks go?` / `Choose the folder for the corrected masks. To carry on earlier work, pick the folder you used then.` / `Only look` · `Choose folder…` · After a reload in a browser: `Open the dataset folder again to carry on with {dataset}.` |
-| Dataset messages | No images named like nnU-Net cases (case_0000.nii.gz) were found in this folder. · Started from the label of 10000_0001. Check that it fits this scan. · {case} has 4 channels. The first one is shown. · This is the first case. · This is the last case. · Leave the room to open a dataset folder. · {folder} already has {d} done and {s} skipped. They keep their status. · {folder} holds the dataset's own labels. Choose or make another folder, so the originals stay as they are. · This browser can't save into a folder. Use the desktop app, or Edge or Chrome. · Couldn't save {file} to {folder}. Check that the folder is writable. · Every case is done or skipped. The masks are in {folder}. [Zip for email] · Zipping the masks… · Saved {file}: {n} masks, {size}. Attach it to an email. · {n} cases marked done have no mask in {folder} and are left out: {cases} (up to five, then "and {m} more"). · That is more than most email services accept. Share it through a file link instead. · Moved Pancreas to Parenchyma, 42.3 mL · Undo (first case of each dataset opened only; mm³ under 0.5 mL) · This label uses other numbers, so its own names are kept. · {case}: Pancreas and Parenchyma are both painted. Move one into the other if that was not meant. (on Done, no dialog; names the case saved, as the next one is open by then) · Edits made while saving are not in the file yet. Press Done again to save them. (an edit landed while Done was saving; the case stays open and unsaved) |
+| Dataset section (above Files, while a dataset folder is open) | Dataset · {n} / {total} · {folder name} · Previous case / Next case (Alt+↑ / Alt+↓) · Close dataset · Start from: This scan’s label / First scan’s label · Segment names: From the files / Pancreas and lesions · Save to: Choose folder… / {folder} Change… · {d} done · {s} skipped · {l} left (then ` · {f} flagged` when f > 0) · Zip for email… (tip: One file of the saved masks and the progress, to attach to an email) · Skip · Done and next (Mod+Enter; tip: Save to the folder and open the next case) · patient ids, each with its scan numbers and ✓ done or – skipped · {case}, no label · {case}, flagged (name, last) · tooltip second line `Flagged` / `Flagged: {note}` · On opening a dataset, before the first case: desktop folder dialog `Choose where to save the masks, or Cancel to only look`; in a browser a dialog `Where should the masks go?` / `Choose the folder for the corrected masks. To carry on earlier work, pick the folder you used then.` / `Only look` · `Choose folder…` · After a reload in a browser: `Open the dataset folder again to carry on with {dataset}.` |
+| Dataset messages | No images named like nnU-Net cases (case_0000.nii.gz) were found in this folder. · Started from the label of 10000_0001. Check that it fits this scan. · {case} has 4 channels. The first one is shown. · This is the first case. · This is the last case. · Leave the room to open a dataset folder. · {folder} already has {d} done and {s} skipped. They keep their status. · {folder} already has {d} done, {s} skipped and {f} flagged. They keep their status. (when f > 0) · {folder} holds the dataset's own labels. Choose or make another folder, so the originals stay as they are. · This browser can't save into a folder. Use the desktop app, or Edge or Chrome. · Couldn't save {file} to {folder}. Check that the folder is writable. · Every case is done or skipped. The masks are in {folder}. [Zip for email] · Zipping the masks… · Saved {file}: {n} masks, {size}. Attach it to an email. · {n} cases marked done have no mask in {folder} and are left out: {cases} (up to five, then "and {m} more"). · That is more than most email services accept. Share it through a file link instead. · Moved Pancreas to Parenchyma, 42.3 mL · Undo (first case of each dataset opened only; mm³ under 0.5 mL) · This label uses other numbers, so its own names are kept. · {case}: Pancreas and Parenchyma are both painted. Move one into the other if that was not meant. (on Done, no dialog; names the case saved, as the next one is open by then) · Edits made while saving are not in the file yet. Press Done again to save them. (an edit landed while Done was saving; the case stays open and unsaved) |
 | Erase all confirm | Erase the whole mask? · Every segment is emptied. The segments stay in the list. (in a room, add: Everyone in the room sees it.) (with a locked segment that has voxels, add: Locked segments keep their voxels.) · Cancel · Erase (danger) |
 | Dataset confirms | Skip {case}? · Your edits to this case are not saved. · Cancel · Skip — Save changes to {case}.mha? · It is saved to {folder} and marked done. · Don't save · Cancel · Save |
 | Too many masks | Up to 4 masks can be open at once. Close one in Files to add another. |
@@ -820,6 +863,29 @@ Settings › Help, desktop app only, after Report a problem: `Check for updates`
 
 ---
 
+### 6.13 Case details
+
+| Element | Copy |
+|---|---|
+| Panel landmark | Case details |
+| Header, no case | No case open |
+| Flag button | Flag for discussion, kbd `Shift+F` · unavailable: Open a case from the dataset to flag it. |
+| Note field | placeholder `Add a note` · name `Note for the discussion` · helper on focus `Saved with your progress and sent with Zip for email. Leave out names and dates of birth.` |
+| Table caption | From {table} |
+| Status second line | {level header}: {value} (as written) |
+| Report | Report · No report for this case. |
+| No table in the dataset folder | No case table in this folder. / Put a cases.csv in {dataset} to see each case's details here. |
+| No table, the image folder was the pick | No case table in this folder. / If cases.csv is in the folder above, open that folder instead. |
+| Case not in the table | {table} has no row for this case. |
+| Rows that differ | {table} has {n} rows for this case that differ. / Fix the table, then open the folder again. |
+| Not UTF-8 | Couldn't read {table}. / Save it as CSV UTF-8, then open the folder again. |
+| The file could not be read | Couldn't read {table}. / Open the folder again. |
+| Over 5 MB | {table} is over 5 MB, so it isn't shown. / Make it smaller, then open the folder again. |
+| Unclosed quote | Couldn't read {table}. The quote on line {n} is not closed. / Fix it, then open the folder again. |
+| Header only, or empty | {table} has no rows. / Add a row for each case, then open the folder again. |
+
+Column names and values are shown as written. "Then open the folder again" also says that edits to the table show only after reopening.
+
 ## 7. Accessibility
 
 **Contrast**
@@ -838,7 +904,8 @@ Settings › Help, desktop app only, after Report a problem: `Check for updates`
 - Slider thumb is 14 visible, 28 hit. Segment rows are full-width targets.
 
 **Keyboard**
-- `F6` / `Shift+F6` cycles regions: top bar → tool rail → options strip → viewports → right panel → status bar. Each region is a landmark with an `aria-label`.
+- `F6` / `Shift+F6` cycles regions: top bar → tool rail → options strip → case details (while a dataset is open) → viewports → right panel → status bar. Each region is a landmark with an `aria-label`. (F6 itself is not built yet; Tab follows this order.)
+- Case details: Tab reaches the flag, then the note (when flagged). Selectable text is not focusable. The flag's name stays `Flag for discussion`; `aria-pressed` carries the state and the case row name says `flagged`; nothing else is announced. Key and value rows are a `dl`; the report is a section labelled by its heading.
 - Tool rail and segmented controls use roving tabindex with arrow keys; Tab moves between groups.
 - Viewport focused: ↑/↓ slice ±1, PageUp/PageDown ±10, Home/End first/last, `+`/`−` zoom, `0` fit, `M` maximise, `Tab` to next viewport.
 - Segment list: ↑/↓ move, Enter selects, F2 renames, `V` toggles visibility, `L` toggles lock, Delete deletes (with confirm when non-empty).
@@ -889,6 +956,8 @@ Started on 2026-12-13; earlier changes are in `docs/process/DECISIONS.md` and `C
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-15 | 2.8: the flag's tooltip grows to the left (`data-tip-align="end"`) and the panel clips nothing; the top-bar toggle's tooltip grows to the right (new `data-tip-align="start"`). Keys typed in the note stay in it; text in the note is kept when the field goes away; the note field shows the note of the Save to folder in use. The panel shows a case only while its own image is on screen, and the case picked last is the one that opens. | The flag's tip was cut at the panel edge and the toggle's ran off the window; Ctrl+Z in the note undid a mask edit; the fold key lost a typed note; fast case picks put one case's details beside another's image. |
+| 2026-12-14 | 2, 2.1, 2.8, 3: a **Case details** panel on the left (`--case-w: 240px`, grid column `case` under the options strip) while a dataset is open, with the dataset's `cases.csv` row for the case on screen, a flag for discussion and a one-line note; folds with a top-bar toggle and `Mod+Shift+L`. File name capped before the layout switcher. 2.5: flag mark on case rows, ` · {f} flagged` in the counts, Zip enabled by a flag. 5.3: case panel expand and collapse. 6.1, 6.6, 6.7, 6.13: the copy. 7: region order and the panel's keyboard and names. | The annotator needs the PDAC status and, later, the report beside the image without leaving the app, and a way to mark cases to discuss. The strip spans the new column so it keeps its width and every fit rule; the panel is blank while a case opens so one case's values never sit beside another case's image. |
 | 2026-12-13 | 2.5: `Segment names` in the Dataset section (`From the files` / `Pancreas and lesions`), its fixed values 1–11, rows 1–4 always listed, the Parenchyma start, and an `Add segment` menu with that set. 4.4: set definitions as row tooltips. 6.5, 6.7, 6.9: their copy. No new tokens: the menu reuses the window menu's box and number style, and colours stay the palette by value. | A pancreas dataset needs the same numbers and names on every case, and annotators should not type them. The menu replaces typing with a choice and keeps `+` as it was for every other dataset. |
 | 2026-12-13 | 2.5, 6.7, 6.9: `Erase all…` in the `…` menu of the mask being edited, with a danger confirm and an Undo toast; disabled with a reason when empty or for a guest viewing through the host. Added the toast `Every painted segment is locked. Unlock one to erase it.` (no confirm when nothing can be erased). | Starting a case from scratch took one Clear per segment. Kept off the segment rows and the rail, where it would be one click from a stroke. |
 | 2026-12-13 | 2.3, 2.4, 6.3, 6.6: Ctrl-drag (⌘-drag) a box with the threshold brush sets the range; a CT starts on −20 to 250 HU and the next CT keeps the range. 2.6: the next CT keeps the window. 2.5, 6.5: HU in the Measurements header, note and CSV on a CT. CT follows `Presets for`. | Setting a range by typing numbers is slow; the box reuses the window box gesture people already know. Whether an image is CT is only guessed from its values, so the user's choice wins. |

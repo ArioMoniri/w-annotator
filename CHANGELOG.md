@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- While a dataset folder is open, a "Case details" panel left of the image shows what the dataset's own `cases.csv` says about the case on screen: its status, the other columns as written and, when the table has one, the report. It shows nothing while a case opens, and says so when the table is missing, cannot be read or has differing rows for the case. Hide or show it with the button at the left of the top bar or Ctrl+Shift+L (⌘⇧L). The app reads the table and never changes it.
+- Flag a case for discussion with the flag in the case details or Shift+F, with an optional one-line note. Flagged cases are marked in the case list and counted, and the flags and notes are kept in the Save to folder's progress file and sent with Zip for email. The case table is never sent.
+
+### Changed
+
+- The progress file can now hold flags. Version 0.1.8 and older read it but drop the flags if they write it, so update every machine that uses a shared Save to folder.
+
+### Fixed
+
+- In a dataset, picking a second case before the first has opened now opens the one picked last, with its own mask. Before, the case that finished loading last could take over the label and the case shown.
+
 ## [0.1.8] - 2026-12-14
 
 ### Added

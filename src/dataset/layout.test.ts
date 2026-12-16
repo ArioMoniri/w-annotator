@@ -93,6 +93,58 @@ describe('readLayout', () => {
   });
 });
 
+describe('the case table', () => {
+  const group = [
+    'group_01/imagesTr/100000_00001_0000.nii.gz',
+    'group_01/imagesTr/100000_00002_0000.nii.gz',
+    'group_01/labelsTr/100000_00001.nii.gz',
+  ];
+  const layout = (paths: string[]) => {
+    const out = readLayout(paths);
+    if ('error' in out) throw new Error(out.error);
+    return out;
+  };
+
+  it('is the cases.csv directly in the dataset folder, in any case', () => {
+    expect(layout([...group, 'group_01/cases.csv']).table).toBe('group_01/cases.csv');
+    expect(layout([...group, 'group_01/Cases.CSV']).table).toBe('group_01/Cases.CSV');
+    expect(layout([...group, 'group_01/cases.csv']).top).toBe(false);
+    const desktop = layout(['D:\\data\\group_01\\imagesTr\\100000_00001_0000.nii.gz', 'D:\\data\\group_01\\cases.csv']);
+    expect(desktop.table).toBe('D:\\data\\group_01\\cases.csv');
+  });
+
+  it('is in the image folder when that folder is the top of the pick, and says it was the top', () => {
+    const top = layout(['imagesTr/100000_00001_0000.nii.gz', 'imagesTr/cases.csv']);
+    expect(top.table).toBe('imagesTr/cases.csv');
+    expect(top.top).toBe(true);
+    expect(layout(['imagesTr/100000_00001_0000.nii.gz']).top).toBe(true);
+    expect(layout(['imagesTr/100000_00001_0000.nii.gz']).table).toBeUndefined();
+    // The desktop app names whole paths: nothing outside the image folder was listed, so it was the pick.
+    const desktop = layout(['D:\\data\\imagesTr\\100000_00001_0000.nii.gz', 'D:\\data\\imagesTr\\cases.csv']);
+    expect(desktop.top).toBe(true);
+    expect(desktop.table).toBe('D:\\data\\imagesTr\\cases.csv');
+    expect(layout(['/data/group_01/imagesTr/100000_00001_0000.nii.gz', '/data/group_01/labelsTr/100000_00001.nii.gz']).top).toBe(false);
+  });
+
+  it('is never a cases.csv in a labels folder, an image folder below the dataset or a Save to folder', () => {
+    for (const deeper of ['group_01/labelsTr/cases.csv', 'group_01/imagesTr/cases.csv', 'group_01/masks_group_01/cases.csv', 'cases.csv', 'other/cases.csv']) {
+      expect(layout([...group, deeper]).table, deeper).toBeUndefined();
+    }
+  });
+
+  it('is never another CSV', () => {
+    expect(layout([...group, 'group_01/starting_masks_pass1.csv', 'group_01/cases.csv.bak', 'group_01/my_cases.csv']).table).toBeUndefined();
+    expect(layout([...group, 'group_01/starting_masks_pass1.csv', 'group_01/cases.csv']).table).toBe('group_01/cases.csv');
+  });
+
+  it('is not needed: a dataset without one opens as before', () => {
+    const ds = layout(group);
+    expect(ds.table).toBeUndefined();
+    expect(ds.cases.map((c) => c.id)).toEqual(['100000_00001', '100000_00002']);
+    expect(ds.name).toBe('group_01');
+  });
+});
+
 describe('startLabel', () => {
   const ds = read(panther);
   const find = (id: string) => ds.cases.find((c) => c.id === id)!;

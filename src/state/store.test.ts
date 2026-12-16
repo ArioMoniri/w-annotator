@@ -152,3 +152,9 @@ describe('the modality CT rules follow', () => {
     expect(effectiveCt({ image: image(true, true), windowSet: 'ct' })).toBe(false);
   });
 });
+
+describe('case details', () => {
+  it('start unfolded', () => {
+    expect(get().casePanelOpen).toBe(true);
+  });
+});

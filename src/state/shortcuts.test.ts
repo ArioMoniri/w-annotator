@@ -4,6 +4,8 @@ import {
   actionFor,
   comboFromEvent,
   defaultBindings,
+  casePanelKeyActs,
+  ariaKeys,
   escapeGoesTo,
   formatCombo,
   isReserved,
@@ -134,6 +136,50 @@ describe('settings shortcut', () => {
     expect(actionFor(defaultBindings(), comboFromEvent({ key: ',', ctrlKey: true, metaKey: false, shiftKey: false, altKey: false })!)).toBe('app.settings');
     const { bindings } = rebind(defaultBindings(), 'app.settings', 'mod+shift+p');
     expect(actionFor(bindings, 'mod+shift+p')).toBe('app.settings');
+  });
+});
+
+describe('case details and the flag', () => {
+  it('shows or hides case details with Mod+Shift+L', () => {
+    expect(ACTIONS.find((a) => a.id === 'view.casePanel')).toEqual({ id: 'view.casePanel', label: 'Show or hide case details', group: 'View and file', key: 'mod+shift+l' });
+    expect(actionFor(defaultBindings(), comboFromEvent(ev('L', { ctrlKey: true, shiftKey: true }))!)).toBe('view.casePanel');
+    expect(actionFor(defaultBindings(), comboFromEvent(ev('L', { metaKey: true, shiftKey: true }))!)).toBe('view.casePanel');
+    expect(formatCombo('mod+shift+l', false)).toBe('Ctrl+Shift+L');
+  });
+
+  it('flags the case for discussion with Shift+F, leaving F to Fill', () => {
+    expect(ACTIONS.find((a) => a.id === 'dataset.flag')).toEqual({ id: 'dataset.flag', label: 'Flag for discussion', group: 'View and file', key: 'shift+f' });
+    expect(actionFor(defaultBindings(), comboFromEvent(ev('F', { shiftKey: true }))!)).toBe('dataset.flag');
+    expect(actionFor(defaultBindings(), comboFromEvent(ev('f'))!)).toBe('tool.fill');
+  });
+
+  it('can rebind or clear both', () => {
+    const { bindings } = rebind(defaultBindings(), 'dataset.flag', 'mod+shift+f');
+    expect(actionFor(bindings, 'mod+shift+f')).toBe('dataset.flag');
+    expect(actionFor(bindings, 'shift+f')).toBeNull();
+    expect(rebind(defaultBindings(), 'view.casePanel', '').bindings['view.casePanel']).toBe('');
+  });
+
+  it('acts on case details only with a dataset open and no pointer button down', () => {
+    expect(casePanelKeyActs({ dataset: true, dragging: false })).toBe(true);
+    expect(casePanelKeyActs({ dataset: false, dragging: false })).toBe(false);
+    // A slip in the middle of a stroke, pan or drag does not resize the views under it.
+    expect(casePanelKeyActs({ dataset: true, dragging: true })).toBe(false);
+  });
+});
+
+describe('ariaKeys', () => {
+  it('names a key the way aria-keyshortcuts wants it, for the platform', () => {
+    expect(ariaKeys('mod+shift+l', false)).toBe('Control+Shift+L');
+    expect(ariaKeys('mod+shift+l', true)).toBe('Meta+Shift+L');
+    expect(ariaKeys('shift+f', false)).toBe('Shift+F');
+    expect(ariaKeys('alt+arrowdown', false)).toBe('Alt+ArrowDown');
+    expect(ariaKeys('mod+\\', false)).toBe('Control+\\');
+    expect(ariaKeys('space', false)).toBe('Space');
+  });
+
+  it('is empty for a key that is not bound', () => {
+    expect(ariaKeys('', false)).toBe('');
   });
 });
 

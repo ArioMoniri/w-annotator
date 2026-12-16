@@ -43,6 +43,7 @@ export const ACTIONS = [
   { id: 'layout.two', label: 'Layout: 2 side by side', group: 'View and file', key: 'mod+4' },
   { id: 'layout.single', label: 'Layout: single view', group: 'View and file', key: 'mod+5' },
   { id: 'view.panel', label: 'Show or hide segments', group: 'View and file', key: 'mod+\\' },
+  { id: 'view.casePanel', label: 'Show or hide case details', group: 'View and file', key: 'mod+shift+l' },
   { id: 'edit.undo', label: 'Undo', group: 'View and file', key: 'mod+z' },
   { id: 'edit.redo', label: 'Redo', group: 'View and file', key: 'mod+shift+z' },
   { id: 'file.openImage', label: 'Open image', group: 'View and file', key: 'mod+o' },
@@ -51,6 +52,7 @@ export const ACTIONS = [
   { id: 'dataset.next', label: 'Next case', group: 'View and file', key: 'alt+arrowdown' },
   { id: 'dataset.previous', label: 'Previous case', group: 'View and file', key: 'alt+arrowup' },
   { id: 'dataset.done', label: 'Done and next case', group: 'View and file', key: 'mod+enter' },
+  { id: 'dataset.flag', label: 'Flag for discussion', group: 'View and file', key: 'shift+f' },
   { id: 'help.shortcuts', label: 'Keyboard shortcuts', group: 'View and file', key: '?' },
   { id: 'app.settings', label: 'Settings', group: 'View and file', key: 'mod+,' },
 ] as const;
@@ -122,6 +124,14 @@ export function escapeGoesTo(s: EscapeState): 'nothing' | 'preview' | 'maximise'
   return s.editTool ? 'tool' : 'nothing';
 }
 
+/**
+ * Whether Show or hide case details acts: only with a dataset open, and never while a pointer
+ * button is down, so a slip in the middle of a stroke, pan or drag does not resize the views.
+ */
+export function casePanelKeyActs(s: { dataset: boolean; dragging: boolean }): boolean {
+  return s.dataset && !s.dragging;
+}
+
 export function isReserved(combo: string): boolean {
   return RESERVED.has(combo);
 }
@@ -169,6 +179,38 @@ export function formatCombo(combo: string, mac: boolean): string {
       return NAMES[part] ?? (part.length === 1 ? part.toUpperCase() : part[0].toUpperCase() + part.slice(1));
     })
     .join(mac ? ' ' : '+');
+}
+
+/** Key names as `aria-keyshortcuts` spells them (UI Events `key` values). */
+const ARIA_NAMES: Record<string, string> = {
+  mod: 'Control',
+  alt: 'Alt',
+  shift: 'Shift',
+  space: 'Space',
+  arrowup: 'ArrowUp',
+  arrowdown: 'ArrowDown',
+  arrowleft: 'ArrowLeft',
+  arrowright: 'ArrowRight',
+  pageup: 'PageUp',
+  pagedown: 'PageDown',
+  backspace: 'Backspace',
+  delete: 'Delete',
+  home: 'Home',
+  end: 'End',
+  enter: 'Enter',
+};
+
+/** A combo as `aria-keyshortcuts` wants it, e.g. "Control+Shift+L"; '' when the action has no key. */
+export function ariaKeys(combo: string, mac: boolean): string {
+  if (!combo) return '';
+  return combo
+    .split('+')
+    .map((part, i, all) => {
+      if (part === '' && i === all.length - 1) return 'Plus';
+      if (part === 'mod' && mac) return 'Meta';
+      return ARIA_NAMES[part] ?? (part.length === 1 ? part.toUpperCase() : part[0].toUpperCase() + part.slice(1));
+    })
+    .join('+');
 }
 
 function load(): Bindings {
