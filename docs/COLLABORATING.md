@@ -109,7 +109,7 @@ Chromium for Playwright is expected to be installed already in agent environment
 
 ## Pull requests and CI
 
-Open a pull request against `main` using the template. Say which platforms you checked and write "not verified" for the rest. CI runs nine jobs:
+Open a pull request against `main` using the template. Say which platforms you checked and write "not verified" for the rest. CI runs ten jobs:
 
 | Job | What it proves |
 | --- | --- |
@@ -117,10 +117,10 @@ Open a pull request against `main` using the template. Say which platforms you c
 | Rust (fmt, clippy, test) | The Rust side and the relay |
 | Tauri build, on macOS, Windows and Linux | The desktop app compiles on each platform |
 | Desktop app e2e, on Linux and Windows | The built app works when driven like a user: open, paint, save, host a room |
-| macOS (WebKit e2e, app self-test) | The whole Playwright suite in WebKit on a Mac, then the built `.app` tests itself |
+| macOS (WebKit e2e 1/2), macOS (WebKit e2e 2/2, app self-test) | The whole Playwright suite in WebKit on a Mac, in two halves side by side; the second half also builds the `.app`, which tests itself |
 | Real data (one LUNA16 case) | A real open CT and mask open, edit and save correctly |
 
-Merge only when all nine are green. If a job fails, read its log and fix the cause; a job gets one re-run at most, and "flaky" is not an explanation. One pull request per change keeps a failure easy to trace.
+Merge only when all ten are green. If a job fails, read its log and fix the cause; a job gets one re-run at most, and "flaky" is not an explanation. One pull request per change keeps a failure easy to trace.
 
 ## Releases and auto-update
 
