@@ -171,10 +171,16 @@ jobs:
   # macOS has no WebDriver for WKWebView. The closest checks: the web suite in
   # WebKit, and the built app testing itself (W_SELFTEST).
   macos-webkit-and-selftest:
-    name: macOS (WebKit e2e, app self-test)
+    # The WebKit suite takes about 38 minutes in one job since the case details tests (#56), so
+    # it runs as two halves side by side, about 20 minutes each. The self-test, about a minute,
+    # goes with the second half, which is the shorter one.
+    name: macOS (WebKit e2e ${{ matrix.shard }}/2${{ matrix.shard == 2 && ', app self-test' || '' }})
     runs-on: macos-latest
-    # The WebKit suite alone takes about 38 minutes since the case details tests (#56).
-    timeout-minutes: 55
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v5
@@ -191,7 +197,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install webkit
       - name: Web e2e in WebKit
-        run: pnpm e2e --reporter=list,json
+        run: pnpm e2e --reporter=list,json --shard=${{ matrix.shard }}/2
         env:
           W_E2E_BROWSER: webkit
           PLAYWRIGHT_JSON_OUTPUT_NAME: results.json
@@ -199,7 +205,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v6
         with:
-          name: playwright-report-webkit
+          name: playwright-report-webkit-${{ matrix.shard }}
           path: |
             playwright-report
             test-results
@@ -207,13 +213,13 @@ jobs:
           retention-days: 7
       # The self-test does not depend on the WebKit run, so it reports even when that fails.
       - name: Build the app (unsigned .app, no installer, no updater archive)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard == 2 }}
         run: |
           pnpm exec vite build
           node e2e-desktop/ci-config.mjs > tauri.test.json
           pnpm tauri build --debug --bundles app --config tauri.test.json
       - name: Self-test of the built app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard == 2 }}
         run: |
           binary=$(find target/debug/bundle/macos -path '*.app/Contents/MacOS/*' -type f | head -n 1)
           test -n "$binary"
