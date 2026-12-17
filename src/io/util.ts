@@ -164,7 +164,12 @@ const BAD_GZIP_HEADER = 6;
  * header it cannot read, after some data came out. gzip itself ignores such bytes with a warning.
  */
 function trailingBytes(e: unknown, out: number): boolean {
-  return out > 0 && (e as { code?: unknown } | null)?.code === BAD_GZIP_HEADER;
+  return out > 0 && badHeader(e);
+}
+
+/** True when an unpacker's error is a gzip header it cannot read. */
+function badHeader(e: unknown): boolean {
+  return (e as { code?: unknown } | null)?.code === BAD_GZIP_HEADER;
 }
 
 /**
@@ -200,6 +205,11 @@ function grower(first: number, max: number) {
       n += chunk.length;
     },
     result: () => (n === out.length ? out : out.slice(0, n)),
+    /** Lets go of what it holds, when its contents will not be used. */
+    drop() {
+      out = new Uint8Array(0);
+      n = 0;
+    },
   };
 }
 
@@ -262,8 +272,18 @@ export function gunzipAsync(bytes: Uint8Array, max = MAX_UNPACKED): Promise<Uint
       if (settled) return;
       if (err) {
         settled = true;
-        if (trailingBytes(err, buf.size())) resolve(buf.result());
-        else reject(new IoError(DAMAGED));
+        // A header it cannot read may be bytes that are not gzip after the data. Under Node's
+        // worker threads that error can arrive before the data sent ahead of it, so unpack it all
+        // here: `gunzip` keeps the data and still reports a file that is not gzip at all.
+        if (!badHeader(err)) reject(new IoError(DAMAGED));
+        else {
+          buf.drop();
+          try {
+            resolve(gunzip(bytes, max));
+          } catch (e) {
+            reject(e instanceof IoError ? e : new IoError(DAMAGED));
+          }
+        }
         return;
       }
       try {
